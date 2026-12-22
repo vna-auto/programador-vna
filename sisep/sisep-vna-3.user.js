@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA 3 · Carga desde el Excel
 // @namespace    vna-auto.sisep
-// @version      3.0.2
+// @version      3.0.3
 // @description  Completa el formulario VENTA NO AUTORIZADA con el Excel del conversor v3 y las fotos del chat. Basado en el script v2.0.6 de search00-sketch/urbetrack-carga. No envía salvo que se tilde ENVIAR.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -1456,7 +1456,7 @@ async function vnaEnviar() {
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '3.0.2';
+const VNA_VERSION = '3.0.3';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Registro de errores en una planilla: en esta copia viene apagado. Se prende desde el panel pegando una dirección.
 const VNA_LS_REGISTRO = 'vna3_url_registro';
@@ -2003,13 +2003,24 @@ function vnaTaparViejo() {
   document.head.appendChild(s);
 }
 
+// SISEP cambia de pantalla sin recargar la página y sin avisar (ni 'hashchange' ni 'popstate'): el botón se pone
+// en todas las pantallas de Formularios y se controla cada un segundo que siga ahí.
+let vnaNodos = [];
 function vnaIniciar() {
+  if (!document.body) return;
   vnaTaparViejo();
-  if (!vnaForm() && !location.hash.includes('/app/nuevo/')) return;
-  vnaCrearPanel();
+  if (!vnaNodos.length) {
+    if (vnaEl('vna3-panel')) return; // ya lo puso otra copia del script
+    vnaCrearPanel();
+    vnaNodos = [vnaEl('vna3-panel'), vnaEl('vna3-lanzador')];
+    return;
+  }
+  vnaInstalarCss();
+  // Se vuelve a poner el mismo panel, con sus filas y su pausa, si SISEP lo sacó de la página.
+  vnaNodos.forEach((n) => { if (!n.isConnected) document.body.appendChild(n); });
 }
 
 vnaIniciar();
-window.addEventListener('hashchange', vnaIniciar);
+setInterval(vnaIniciar, 1000);
 
 })();
