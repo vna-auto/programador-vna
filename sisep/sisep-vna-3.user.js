@@ -1256,7 +1256,12 @@ function vnaMejorSugerencia(candidatas, escrita) {
   const nivel = Math.max(0, ...candidatas.map((c) => c.puntaje));
   if (!nivel) return null;
   const nombre = (c) => vnaNormalizar(c.calles.join(' y '));
-  const distintas = (l) => [...new Map(l.map((c) => [nombre(c), c])).values()];
+  // "Argerich y Bacacay" y "Bacacay y Argerich" son la misma esquina: queda la primera que apareció.
+  const distintas = (l) => {
+    const m = new Map();
+    l.forEach((c) => { const k = c.calles.map(vnaNormalizar).sort().join('|'); if (!m.has(k)) m.set(k, c); });
+    return [...m.values()];
+  };
   let l = distintas(candidatas.filter((c) => c.puntaje === nivel));
   if (l.length > 1) {
     const av = /^av\b/.test(vnaNormalizar(escrita));
