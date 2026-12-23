@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA 3 · Carga desde el Excel
 // @namespace    vna-auto.sisep
-// @version      3.0.7
+// @version      3.0.8
 // @description  Completa el formulario VENTA NO AUTORIZADA con el Excel del conversor v3 y las fotos del chat. Basado en el script v2.0.6 de search00-sketch/urbetrack-carga. No envía salvo que se tilde ENVIAR.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -1383,18 +1383,33 @@ function vnaCampoK(clave, etiqueta) {
   const slot = document.querySelector(`form [data-field-key="${clave}"]`);
   return (slot && slot.querySelector('.field')) || (etiqueta ? vnaCampoOpt(etiqueta) : null);
 }
+// Campo que se está completando: el panel lo muestra, para saber dónde quedó si SISEP tarda.
+let vnaAlPaso = () => {};
 async function vnaElegirK(clave, etiqueta, valor) {
+  vnaAlPaso(etiqueta);
   const campo = await vnaEsperar(() => vnaCampoK(clave, etiqueta));
   if (!campo) throw new Error(`No apareció el campo "${etiqueta}" (esperaba elegir "${valor}")`);
   await vnaElegirEn(campo, valor, etiqueta);
 }
-async function vnaEscribirK(clave, etiqueta, valor) {
-  const campo = await vnaEsperar(() => vnaCampoK(clave, etiqueta));
-  const el = campo && campo.querySelector('textarea, input:not([type="file"]):not([type="checkbox"])');
+async function vnaEscribirK(clave, etiqueta, texto) {
+  vnaAlPaso(etiqueta);
+  const buscar = () => {
+    const campo = vnaCampoK(clave, etiqueta);
+    return campo && campo.querySelector('textarea, input:not([type="file"]):not([type="checkbox"])');
+  };
+  let el = await vnaEsperar(buscar);
   if (!el) throw new Error(`No encuentro el campo "${etiqueta}"`);
-  vnaSetValue(el, valor);
-  el.dispatchEvent(new Event('blur', { bubbles: true }));
-  await vnaSleep(300);
+  // Un campo de una sola línea no admite saltos: se pasan a espacio, como hace el navegador.
+  const valor = el.tagName === 'TEXTAREA' ? texto : String(texto).replace(/\s+/g, ' ').trim();
+  // SISEP puede redibujar el campo mientras se escribe: si no quedó, se busca de nuevo y se reintenta.
+  for (let i = 0; i < 3; i++) {
+    el = buscar() || el;
+    vnaSetValue(el, valor);
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    await vnaSleep(300);
+    el = buscar() || el;
+    if (el.value === valor) break;
+  }
   if (el.value !== valor) throw new Error(`"${etiqueta}": quedó "${el.value}" y se esperaba "${valor}"`);
   if (el.classList.contains('ng-invalid')) throw new Error(`"${etiqueta}": SISEP no acepta "${valor}"`);
 }
@@ -1556,6 +1571,7 @@ async function vnaCargarFila(fila, archivosPorNombre) {
   let correccion = '';
   let completada = '';
   await intentar(async () => {
+    vnaAlPaso('Dirección y altura');
     const input = vnaInputDireccion();
     if (!input) throw new Error('No encuentro el buscador de direcciones');
     try { ({ texto: direccion, correccion, completada } = await vnaElegirDireccion(input, fila.direccion)); }
@@ -1572,7 +1588,7 @@ async function vnaCargarFila(fila, archivosPorNombre) {
   const resumen = [
     `Turno: ${fila.turno}`,
     `Operativo: ${fila.operativo}${fila.subnivel ? ' / ' + vnaSubnivelForm(fila.subnivel) : ''}`,
-    `Inspector: ${fila.inspector || '(vacío: queda quien carga)'}`,
+    `Inspector: ${fila.inspector || 'el usuario que carga (el Excel no trae otro; no frena por esto)'}`,
     `Reclamo: ${fila.reclamo || 'NO'}`,
     `Qué encontré: ${casillas.join(', ') || '—'}`,
     ...(sinInc ? [] : [`Infractor: ${fila.infractor || '—'} · Acción: ${[fila.accion, fila.accionDetalle].filter(Boolean).join(' ') || '—'}`]),
@@ -1601,7 +1617,7 @@ async function vnaEnviar() {
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '3.0.7';
+const VNA_VERSION = '3.0.8';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Registro de errores en una planilla: en esta copia viene apagado. Se prende desde el panel pegando una dirección.
 const VNA_LS_REGISTRO = 'vna3_url_registro';
@@ -1889,6 +1905,7 @@ async function vnaUnaFila(fila) {
   }
 
   vnaMostrar(`${nombre}: cargando…`);
+  vnaAlPaso = (campo) => vnaMostrar(`${nombre}: cargando… (${campo})`);
   const { direccion, correccion, completada, avisos, resumen } = await vnaCargarFila(fila, VNA_ESTADO.fotos);
   VNA_ESTADO.cambios.set(fila.id, { correccion, completada });
   const delConversor = vnaAvisosQueFrenan(fila);
