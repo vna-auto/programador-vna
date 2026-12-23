@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA 3 · Carga desde el Excel
 // @namespace    vna-auto.sisep
-// @version      3.0.3
+// @version      3.0.4
 // @description  Completa el formulario VENTA NO AUTORIZADA con el Excel del conversor v3 y las fotos del chat. Basado en el script v2.0.6 de search00-sketch/urbetrack-carga. No envía salvo que se tilde ENVIAR.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -554,7 +554,8 @@ function vnaRubros(texto, direccion) {
 // Acción según el texto. Con más de una posible queda vacía: el formulario admite una sola.
 function vnaAccionDeTexto(t) {
   const halladas = [];
-  if (/disua[sd]/i.test(t)) halladas.push('Disuasión');
+  // En los chats se escribe de muchas formas: disuasión, disuación, disuacion, disuadió, dissuasión.
+  if (/\bdis+u+a/i.test(t)) halladas.push('Disuasión');
   if (/desaloj/i.test(t)) halladas.push('Desalojo');
   if (/\bderiv(?:ado|ada|[oóeé]|a)\b/i.test(t)) halladas.push('Derivé a');
   if (/no\s+se\s+pudo\s+(?:actuar|intervenir|proceder)/i.test(t)) halladas.push('No se pudo actuar');
@@ -570,7 +571,19 @@ function vnaPoliciaDeTexto(t) {
   return r.join('; ');
 }
 
-// Reglas de filas. opciones: { feriados: Set, inspector: bool, infractor: '' | 'NO (NN)' }
+// ¿La fila lleva infractor y acción? (todo menos SIN INCIDENCIAS)
+const vnaLlevaInfractor = (f) => f.tipo === 'Secuestro' ||
+  (vnaLista(f.subclasif).length > 0 && !vnaLista(f.subclasif).some((r) => VNA_ENCONTRADO[r] === 'SIN INCIDENCIAS'));
+
+// Excel ya convertido con la acción vacía: se vuelve a buscar en el texto del mensaje.
+function vnaCompletarAccion(f) {
+  if (f.accion || f.tipo !== 'No secuestro' || !vnaLlevaInfractor(f)) return f;
+  const halladas = vnaAccionDeTexto(f.texto || '');
+  if (halladas.length === 1 && ['Disuasión', 'Desalojo'].includes(halladas[0])) f.accion = halladas[0];
+  return f;
+}
+
+// Reglas de filas. opciones: { feriados: Set, inspector: bool, infractor: '' | 'NO (NN)', accion: '' | 'Disuasión' }
 function vnaPrepararFila(rep, operativo, subnivel, opciones = {}) {
   const tieneFotos = rep.fotos.length > 0;
   const texto = rep.texto || '';
@@ -610,6 +623,7 @@ function vnaPrepararFila(rep, operativo, subnivel, opciones = {}) {
   if (esSecuestro || (/\b(?:comprobaci[oó]n|intimaci[oó]n)\b[^\n]{0,20}\d{3,}/i.test(texto) && subclasif !== 'SIN INCIDENCIAS')) accion = 'Labrar acta';
   else if (d.tipo === 'No secuestro' && subclasif !== 'SIN INCIDENCIAS') {
     if (halladas.length === 1) accion = halladas[0];
+    if (!halladas.length && subclasif) accion = opciones.accion || '';
     if (halladas.length > 1) avisos.push(`nombra varias acciones (${halladas.join(', ')}) y el formulario admite una`);
   } else if (halladas.length) {
     avisos.push(`nombra una acción (${halladas.join(', ')}) pero quedó sin incidencias`);
@@ -670,6 +684,8 @@ function vnaHoraHHMM(dt) {
   return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
 }
 
+const VNA_FALTA_INFRACTOR = 'Falta decir si el infractor se identificó: SI o NO (NN)';
+
 // Valida una fila antes de tocar el formulario. nombresFotos: Set de nombres en minúsculas cargados.
 function vnaValidarFila(f, nombresFotos) {
   const errores = [];
@@ -691,7 +707,7 @@ function vnaValidarFila(f, nombresFotos) {
   if (rubros.includes('FOOD TRUCK') && !f.conexion) errores.push('Food truck: falta el tipo de conexión');
   enLista(f.conexion, VNA_CONEXION, 'Conexión');
   enLista(f.infractor, VNA_INFRACTOR, 'Infractor identificado');
-  if (!sinInc && !f.infractor) errores.push('Falta decir si el infractor se identificó: SI o NO (NN)');
+  if (!sinInc && !f.infractor) errores.push(VNA_FALTA_INFRACTOR);
   enLista(f.accion, VNA_ACCIONES, 'Acción');
   if (f.accion === 'Derivé a') { if (f.accionDetalle) enLista(f.accionDetalle, VNA_DERIVE, 'Derivé a'); else errores.push('Falta a quién se derivó'); }
   if (f.accion === 'No se pudo actuar') { if (f.accionDetalle) enLista(f.accionDetalle, VNA_NO_ACTUO, 'Motivo'); else errores.push('Falta el motivo de "No se pudo actuar"'); }
@@ -1386,7 +1402,7 @@ async function vnaCargarFila(fila, archivosPorNombre) {
         if (fila.accion === 'No se pudo actuar') await vnaElegirK('no_actuo_motivo_select_1', 'Motivo', det);
         if (fila.accion === 'Control sin acción') await vnaEscribirK('control_expediente_permiso_input_1', 'Nº de expediente del permiso', det);
       });
-    } else avisos.push('No tiene acción en "¿Qué hice?": elegila a mano');
+    } else avisos.push('No tiene acción en "¿Qué hice?": marcala a mano');
     if (fila.accion === 'Labrar acta') await vnaCargarActas(fila, intentar, avisos);
   }
 
@@ -1421,6 +1437,7 @@ async function vnaCargarFila(fila, archivosPorNombre) {
   // Control final: el formulario puede desmarcar casillas al subir fotos o elegir la dirección.
   if (sinInc && !(await vnaAsegurarSinIncidencias())) avisos.push('SIN INCIDENCIAS no quedó bien tomada: revisala a mano');
   for (const c of casillas) { const x = vnaCasilla(c); if (!x || !x.checked) avisos.push(`"${c}" no quedó marcada`); }
+  if (!sinInc && fila.accion) { const x = vnaCasilla(fila.accion); if (!x || !x.checked) avisos.push(`La acción "${fila.accion}" no quedó marcada`); }
   const faltan = vnaObligatoriosPendientes(fila.fotos.length);
   if (faltan.length) avisos.push('Falta completar a mano: ' + faltan.join(', '));
 
@@ -1456,7 +1473,7 @@ async function vnaEnviar() {
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '3.0.3';
+const VNA_VERSION = '3.0.4';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Registro de errores en una planilla: en esta copia viene apagado. Se prende desde el panel pegando una dirección.
 const VNA_LS_REGISTRO = 'vna3_url_registro';
@@ -1602,6 +1619,8 @@ function vnaEstadoFila(f) {
   const falta = [];
   if (f.fotos.length && !VNA_ESTADO.fotos.size) falta.push('carpeta de fotos');
   else if (f.fotos.some((n) => !VNA_ESTADO.fotos.has(n.toLowerCase()))) falta.push('fotos');
+  if (vnaLlevaInfractor(f) && !f.infractor) falta.push('infractor');
+  if (vnaLlevaInfractor(f) && !f.accion) falta.push('acción');
   if (falta.length) return ['warn', 'falta ' + falta.join(', '), ''];
   return ['ok', 'lista', ''];
 }
@@ -1621,6 +1640,50 @@ function vnaRenderTabla() {
     }).join('');
   }
   vnaActualizarBotones();
+}
+
+// Filas que vinieron sin infractor o sin acción: se elige una vez para todas, en vez de frenar en cada una.
+// No toca las que ya traían el dato ni las que tienen comprobación o intimación (piden infractor identificado).
+const VNA_FALTANTES = [
+  { campo: 'infractor', titulo: 'no dicen si el infractor se identificó', opciones: VNA_INFRACTOR, vale: (f) => !f.comprobacion && !f.intimacion },
+  { campo: 'accion', titulo: 'no dicen qué se hizo', opciones: ['Disuasión', 'Desalojo'], vale: (f) => f.tipo === 'No secuestro' && !vnaAccionDeTexto(f.texto || '').length },
+];
+function vnaRenderFaltantes() {
+  const card = vnaEl('vna3-faltantes');
+  if (!card) return;
+  const partes = VNA_FALTANTES.map((d) => {
+    const filas = VNA_ESTADO.filas.filter((f) => vnaLlevaInfractor(f) && !f[d.campo] && d.vale(f));
+    return { ...d, filas };
+  }).filter((d) => d.filas.length);
+  card.style.display = partes.length ? '' : 'none';
+  const lista = card.querySelector('div');
+  lista.textContent = '';
+  partes.forEach((d) => {
+    const l = document.createElement('label');
+    l.style.cssText = 'display:block;font-size:12px;margin:4px 0';
+    l.textContent = `${d.filas.length} fila(s) ${d.titulo}. Poner en todas: `;
+    const s = document.createElement('select');
+    s.dataset.campo = d.campo;
+    ['', ...d.opciones].forEach((o) => s.add(new Option(o || 'elegir en cada una', o)));
+    s.addEventListener('change', () => {
+      d.filas.forEach((f) => { if (!VNA_ESTADO.hechas.has(f.id)) f[d.campo] = s.value; });
+      vnaRenderTabla();
+    });
+    l.appendChild(s);
+    lista.appendChild(l);
+  });
+}
+
+// Dice, antes de empezar, si la carga va a frenar en cada fila y por qué.
+function vnaRenderModo() {
+  const e = vnaEl('vna3-modo');
+  if (!e) return;
+  const faltan = VNA_MIN_REVISADAS - vnaRevisadas();
+  e.textContent = !vnaEl('vna3-enviar').checked
+    ? 'Con ENVIAR sin tildar frena en cada fila, para que guardes el borrador.'
+    : vnaEl('vna3-revisar').checked ? 'Frena en cada fila antes de enviar.'
+      : faltan > 0 ? `Frena en las primeras ${VNA_MIN_REVISADAS} (faltan ${faltan}). Después envía sola y frena solo si hay algo para corregir.`
+        : 'Envía sola. Frena solo si hay algo para corregir o si es un acta.';
 }
 
 function vnaActualizarBotones() {
@@ -1682,7 +1745,9 @@ function vnaResolverPausa(valor) {
 async function vnaUnaFila(fila) {
   const numero = VNA_ESTADO.filas.indexOf(fila) + 1;
   const nombre = `Fila ${numero} de ${VNA_ESTADO.filas.length} (reporte ${fila.id})`;
-  const errores = vnaValidarFila(fila, new Set(VNA_ESTADO.fotos.keys()));
+  // Sin el dato del infractor se carga todo lo demás y se elige a mano en la pausa.
+  const errores = vnaValidarFila(fila, new Set(VNA_ESTADO.fotos.keys()))
+    .filter((e) => !(e === VNA_FALTA_INFRACTOR && !fila.comprobacion && !fila.intimacion));
   if (errores.length) {
     // Dato faltante o mal cargado en la tabla: no es un error del script, no se registra.
     const e = new Error(`${nombre}: ${errores.join(' | ')}`);
@@ -1704,9 +1769,12 @@ async function vnaUnaFila(fila) {
   const enviar = vnaEl('vna3-enviar').checked && !esActa;
   const faltanControles = VNA_MIN_REVISADAS - vnaRevisadas();
   if (vnaEl('vna3-revisar').checked || !enviar || avisos.length || faltanControles > 0) {
+    const motivo = avisos.length ? 'hay algo para corregir (⚠ abajo)' : esActa ? 'es un acta: la terminás y la enviás vos'
+      : !enviar ? 'ENVIAR no está tildado: el borrador se guarda a mano' : vnaEl('vna3-revisar').checked ? 'está tildado "Revisar cada fila"'
+        : `las primeras ${VNA_MIN_REVISADAS} se controlan siempre`;
     let extra = '';
     for (;;) {
-      const v = await vnaPausa(`${nombre}: completada, falta tu control.\nDirección: ${direccion}\n${resumen}\n` +
+      const v = await vnaPausa(`${nombre}: completada, falta tu control.\nFrena porque ${motivo}.\nDirección: ${direccion}\n${resumen}\n` +
         avisos.map((a) => `⚠ ${a}\n`).join('') + extra +
         (enviar ? 'Revisá y tocá CONTINUAR para ENVIAR.' : 'Revisá y GUARDÁ el borrador en SISEP. Recién después tocá CONTINUAR: si no guardaste, la fila se pierde.') +
         (enviar && faltanControles > 0 ? `\n(Se controlan sí o sí las primeras ${VNA_MIN_REVISADAS}; faltan ${faltanControles}.)` : ''));
@@ -1717,6 +1785,7 @@ async function vnaUnaFila(fila) {
       extra = `⛔ No se envía todavía. Falta: ${faltan.join(', ')}\n`;
     }
     vnaSumarRevisada();
+    vnaRenderModo();
   }
   if (enviar) {
     // Si ya lo enviaste vos durante la pausa, el formulario ya no está: no hay nada más que enviar.
@@ -1839,12 +1908,14 @@ function vnaCrearPanel() {
     '<div class="card"><h2>2 · Carpeta de fotos</h2>' +
       '<label class="dropzone" for="vna3-fotos">Elegí la CARPETA con las fotos del chat<div class="fname" id="vna3-fotos-n"></div>' +
       '<input type="file" id="vna3-fotos" webkitdirectory multiple style="display:none"></label></div>' +
+    '<div class="card" id="vna3-faltantes" style="display:none;border-color:#b7791f"><h2>Faltan datos en el Excel</h2><div></div></div>' +
     '<div class="card"><h2>Filas</h2><div class="table-wrap"><table>' +
       '<thead><tr><th>#</th><th>Fecha</th><th>Dirección</th><th>Tipo</th><th>Qué encontré</th><th>Estado</th></tr></thead>' +
       '<tbody id="vna3-tbody"></tbody></table></div></div>' +
     '<div class="card"><h2>Carga en SISEP</h2>' +
       '<label class="check"><input type="checkbox" id="vna3-enviar"> ENVIAR (carga real)</label>' +
       '<label class="check"><input type="checkbox" id="vna3-revisar" checked> Revisar cada fila antes de seguir</label>' +
+      '<div class="hint" id="vna3-modo"></div>' +
       '<div>' +
         '<button id="vna3-siguiente" class="primary" disabled>Cargar siguiente fila</button>' +
         '<button id="vna3-todas" class="primary" disabled>Cargar todas</button>' +
@@ -1925,6 +1996,7 @@ function vnaCrearPanel() {
         filas = vnaFilasDesdeHoja(objs, XLSX.SSF);
         afuera = objs.length - filas.length;
       }
+      filas.forEach(vnaCompletarAccion);
       VNA_ESTADO.filas = filas;
       // Las que ya se cargaron en este navegador quedan como cargadas y no se repiten.
       VNA_ESTADO.hechas = new Set(filas.filter((f) => VNA_ESTADO.cargadas.has(vnaHuella(f))).map((f) => f.id));
@@ -1933,6 +2005,7 @@ function vnaCrearPanel() {
       VNA_ESTADO.nombreJson = archivo.name;
       vnaEl('vna3-json-nombre').textContent = `${archivo.name} · ${VNA_ESTADO.filas.length} filas a cargar` +
         (afuera ? ` · ${afuera} NO se cargan (ver el motivo en el conversor)` : '') + (chat ? ` · chat ${chat}` : '');
+      vnaRenderFaltantes();
       vnaMostrar(VNA_ESTADO.filas.length ? 'Listo. Elegí la carpeta de fotos y cargá.' : 'El JSON no tiene filas para cargar.');
       vnaRenderTabla();
     } catch (e) {
@@ -1949,6 +2022,8 @@ function vnaCrearPanel() {
     vnaRenderTabla();
   });
 
+  ['vna3-enviar', 'vna3-revisar'].forEach((id) => vnaEl(id).addEventListener('change', vnaRenderModo));
+  vnaRenderModo();
   vnaEl('vna3-siguiente').addEventListener('click', () => vnaCorrer(true));
   vnaEl('vna3-todas').addEventListener('click', () => vnaCorrer(false));
   vnaEl('vna3-saltar').addEventListener('click', () => {

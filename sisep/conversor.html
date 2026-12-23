@@ -92,7 +92,7 @@ td.msg{max-width:260px;font-size:11.5px;white-space:pre-wrap}
   <header class="top">
     <div>
       <span class="eyebrow">Venta no autorizada · SISEP</span>
-      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.0.3</small></h1>
+      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.0.4</small></h1>
       <p class="sub">Convertí la carpeta del chat en reportes, revisá la tabla y bajá el Excel o el JSON. El script de Tampermonkey en SISEP lo carga fila por fila.</p>
     </div>
     <div class="steps">
@@ -137,6 +137,8 @@ td.msg{max-width:260px;font-size:11.5px;white-space:pre-wrap}
           <label class="field"><span>Feriados (dd/mm/aaaa): cuentan como SADOFE</span><textarea id="feriados" rows="3" style="width:100%;font:inherit;font-size:12px"></textarea></label>
           <label class="field"><span>Infractor, cuando hay un rubro o un secuestro</span>
             <select id="infractor"><option value="">Elegirlo en cada fila</option><option value="NO (NN)">NO (NN) en todas</option></select></label>
+          <label class="field"><span>Acción, cuando el mensaje no la dice</span>
+            <select id="accionDef"><option value="">Elegirla en cada fila</option><option>Disuasión</option><option>Desalojo</option></select></label>
           <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="inspector" checked> Poner a quien mandó el mensaje como inspector</label>
           <div class="hint">Se aplica a todo el chat. Cambiarlo vuelve a procesar y se pierde lo editado en la tabla.</div>
         </div>
@@ -729,7 +731,8 @@ function vnaRubros(texto, direccion) {
 // Acción según el texto. Con más de una posible queda vacía: el formulario admite una sola.
 function vnaAccionDeTexto(t) {
   const halladas = [];
-  if (/disua[sd]/i.test(t)) halladas.push('Disuasión');
+  // En los chats se escribe de muchas formas: disuasión, disuación, disuacion, disuadió, dissuasión.
+  if (/\bdis+u+a/i.test(t)) halladas.push('Disuasión');
   if (/desaloj/i.test(t)) halladas.push('Desalojo');
   if (/\bderiv(?:ado|ada|[oóeé]|a)\b/i.test(t)) halladas.push('Derivé a');
   if (/no\s+se\s+pudo\s+(?:actuar|intervenir|proceder)/i.test(t)) halladas.push('No se pudo actuar');
@@ -745,7 +748,19 @@ function vnaPoliciaDeTexto(t) {
   return r.join('; ');
 }
 
-// Reglas de filas. opciones: { feriados: Set, inspector: bool, infractor: '' | 'NO (NN)' }
+// ¿La fila lleva infractor y acción? (todo menos SIN INCIDENCIAS)
+const vnaLlevaInfractor = (f) => f.tipo === 'Secuestro' ||
+  (vnaLista(f.subclasif).length > 0 && !vnaLista(f.subclasif).some((r) => VNA_ENCONTRADO[r] === 'SIN INCIDENCIAS'));
+
+// Excel ya convertido con la acción vacía: se vuelve a buscar en el texto del mensaje.
+function vnaCompletarAccion(f) {
+  if (f.accion || f.tipo !== 'No secuestro' || !vnaLlevaInfractor(f)) return f;
+  const halladas = vnaAccionDeTexto(f.texto || '');
+  if (halladas.length === 1 && ['Disuasión', 'Desalojo'].includes(halladas[0])) f.accion = halladas[0];
+  return f;
+}
+
+// Reglas de filas. opciones: { feriados: Set, inspector: bool, infractor: '' | 'NO (NN)', accion: '' | 'Disuasión' }
 function vnaPrepararFila(rep, operativo, subnivel, opciones = {}) {
   const tieneFotos = rep.fotos.length > 0;
   const texto = rep.texto || '';
@@ -785,6 +800,7 @@ function vnaPrepararFila(rep, operativo, subnivel, opciones = {}) {
   if (esSecuestro || (/\b(?:comprobaci[oó]n|intimaci[oó]n)\b[^\n]{0,20}\d{3,}/i.test(texto) && subclasif !== 'SIN INCIDENCIAS')) accion = 'Labrar acta';
   else if (d.tipo === 'No secuestro' && subclasif !== 'SIN INCIDENCIAS') {
     if (halladas.length === 1) accion = halladas[0];
+    if (!halladas.length && subclasif) accion = opciones.accion || '';
     if (halladas.length > 1) avisos.push(`nombra varias acciones (${halladas.join(', ')}) y el formulario admite una`);
   } else if (halladas.length) {
     avisos.push(`nombra una acción (${halladas.join(', ')}) pero quedó sin incidencias`);
@@ -845,6 +861,8 @@ function vnaHoraHHMM(dt) {
   return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
 }
 
+const VNA_FALTA_INFRACTOR = 'Falta decir si el infractor se identificó: SI o NO (NN)';
+
 // Valida una fila antes de tocar el formulario. nombresFotos: Set de nombres en minúsculas cargados.
 function vnaValidarFila(f, nombresFotos) {
   const errores = [];
@@ -866,7 +884,7 @@ function vnaValidarFila(f, nombresFotos) {
   if (rubros.includes('FOOD TRUCK') && !f.conexion) errores.push('Food truck: falta el tipo de conexión');
   enLista(f.conexion, VNA_CONEXION, 'Conexión');
   enLista(f.infractor, VNA_INFRACTOR, 'Infractor identificado');
-  if (!sinInc && !f.infractor) errores.push('Falta decir si el infractor se identificó: SI o NO (NN)');
+  if (!sinInc && !f.infractor) errores.push(VNA_FALTA_INFRACTOR);
   enLista(f.accion, VNA_ACCIONES, 'Acción');
   if (f.accion === 'Derivé a') { if (f.accionDetalle) enLista(f.accionDetalle, VNA_DERIVE, 'Derivé a'); else errores.push('Falta a quién se derivó'); }
   if (f.accion === 'No se pudo actuar') { if (f.accionDetalle) enLista(f.accionDetalle, VNA_NO_ACTUO, 'Motivo'); else errores.push('Falta el motivo de "No se pudo actuar"'); }
@@ -1254,7 +1272,7 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores) {
     if (ST.texto == null) return;
     const op = $('operativo').value;
     const tur = $('turno').value;
-    const opciones = { feriados: vnaFeriados($('feriados').value), inspector: $('inspector').checked, infractor: $('infractor').value };
+    const opciones = { feriados: vnaFeriados($('feriados').value), inspector: $('inspector').checked, infractor: $('infractor').value, accion: $('accionDef').value };
     const mensajes = vnaLeerMensajes(ST.texto, true);
     const zonaChat = vnaZonaDeEncabezado(ST.texto, op);
     ST.todas = vnaAgrupar(mensajes, 30).map((r) => {
@@ -1295,7 +1313,7 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores) {
     ST.texto = await txt.text();
     preparar();
   });
-  ['operativo', 'subnivel', 'turno', 'infractor', 'inspector'].forEach((id) => $(id).addEventListener('change', preparar));
+  ['operativo', 'subnivel', 'turno', 'infractor', 'accionDef', 'inspector'].forEach((id) => $(id).addEventListener('change', preparar));
   $('feriados').addEventListener('change', () => { guardar('vna3_feriados', $('feriados').value); preparar(); });
 
   $('grilla').addEventListener('change', async (ev) => {
