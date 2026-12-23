@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA 3 · Carga desde el Excel
 // @namespace    vna-auto.sisep
-// @version      3.0.8
+// @version      3.0.9
 // @description  Completa el formulario VENTA NO AUTORIZADA con el Excel del conversor v3 y las fotos del chat. Basado en el script v2.0.6 de search00-sketch/urbetrack-carga. No envía salvo que se tilde ENVIAR.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -903,22 +903,18 @@ function vnaMarcarDuplicadas(filas, actasSISEP) {
     else if (vistas.has(clave)) { f.dupMotivo = 'acta repetida en el chat'; f.incluir = false; marcadas++; }
     else vistas.add(clave);
   }
-  vnaMarcarParecidas(filas);
   return marcadas;
 }
 
-// Misma dirección, tipo y fecha con 10 minutos o menos de diferencia: se avisa, no se saca.
-function vnaMarcarParecidas(filas) {
-  const vistas = [];
-  for (const f of filas) {
-    f.avisoDup = '';
-    if (!f.incluir || !f.direccion) continue;
-    const dir = vnaNormalizarTexto(f.direccion).replace(/^(av|avda|avenida|calle) /, '');
-    const otra = vistas.find((v) => v.dir === dir && v.f.tipo === f.tipo && Math.abs(v.f.fecha - f.fecha) <= 600000 &&
-      !(v.f.acta && f.acta && vnaActaClave(v.f.acta) !== vnaActaClave(f.acta)));
-    if (otra) f.avisoDup = `posible duplicado del reporte ${otra.f.id}`;
-    vistas.push({ dir, f });
-  }
+// Mismo reporte mandado dos veces, sin mirar el horario: misma dirección, mismo hallazgo, misma acción y mismas actas.
+// Falta comparar la foto, que es lo que lo confirma (vnaMismaFoto).
+function vnaMismosDatos(a, b) {
+  const clave = (f) => [
+    vnaNormalizarTexto(f.direccion).replace(/^(av|avda|avenida|calle) /, ''),
+    vnaLista(f.subclasif).sort().join(';'), f.tipo, f.accion, f.accionDetalle,
+    vnaActaClave(f.acta), f.comprobacion, f.intimacion,
+  ].map((x) => x || '').join('|');
+  return !!a.direccion && clave(a) === clave(b);
 }
 
 // ---------- Excel (hoja "Reportes" exportada por la página) → filas ----------
@@ -1588,7 +1584,7 @@ async function vnaCargarFila(fila, archivosPorNombre) {
   const resumen = [
     `Turno: ${fila.turno}`,
     `Operativo: ${fila.operativo}${fila.subnivel ? ' / ' + vnaSubnivelForm(fila.subnivel) : ''}`,
-    `Inspector: ${fila.inspector || 'el usuario que carga (el Excel no trae otro; no frena por esto)'}`,
+    `Inspector: ${fila.inspector || 'el usuario que carga'}`,
     `Reclamo: ${fila.reclamo || 'NO'}`,
     `Qué encontré: ${casillas.join(', ') || '—'}`,
     ...(sinInc ? [] : [`Infractor: ${fila.infractor || '—'} · Acción: ${[fila.accion, fila.accionDetalle].filter(Boolean).join(' ') || '—'}`]),
@@ -1617,7 +1613,7 @@ async function vnaEnviar() {
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '3.0.8';
+const VNA_VERSION = '3.0.9';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Registro de errores en una planilla: en esta copia viene apagado. Se prende desde el panel pegando una dirección.
 const VNA_LS_REGISTRO = 'vna3_url_registro';
@@ -1673,11 +1669,11 @@ function vnaRegistrarActa(acta) {
 const vnaHuella = (f) => [vnaFechaISO(f.fecha), vnaHoraHHMM(f.fecha), f.remitente, f.texto.slice(0, 120),
   ...(vnaActas(f.texto).length > 1 ? [f.acta] : [])].join('|');
 
-// "Hora dudosa" es solo para mirar: SISEP recibe la hora y el turno del mensaje, frene o no. El resto de los avisos
-// del conversor habla de datos que pueden estar mal elegidos y sí frena.
-const VNA_RE_SOLO_MIRAR = /^hora dudosa/i;
+// "Hora dudosa" es solo para mirar: no frena y se lista al final. El "posible duplicado" que traen los Excel viejos
+// salía del horario de los mensajes y se ignora: ahora se comparan los datos y la foto (vnaRepetidaDe). El resto de los avisos del conversor habla de datos que pueden estar mal elegidos y sí frena.
+const VNA_RE_SOLO_MIRAR = /^(hora dudosa|posible duplicado del reporte)/i;
 const vnaAvisosConversor = (f) => String(f.revisar || '').split(' · ').map((x) => x.trim()).filter(Boolean);
-const vnaHoraDudosa = (f) => vnaAvisosConversor(f).some((x) => VNA_RE_SOLO_MIRAR.test(x));
+const vnaHoraDudosa = (f) => vnaAvisosConversor(f).some((x) => /^hora dudosa/i.test(x));
 const vnaAvisosQueFrenan = (f) => vnaAvisosConversor(f).filter((x) => !VNA_RE_SOLO_MIRAR.test(x));
 
 const VNA_ESTADO = {
@@ -1886,6 +1882,62 @@ function vnaResolverPausa(valor) {
   g(valor);
 }
 
+// ---------- La misma foto, aunque el archivo no sea idéntico ----------
+
+// Miniatura gris de 32x32 sin brillo ni contraste. Reenviar por WhatsApp achica y recomprime la foto: el archivo cambia, la miniatura casi no.
+const vnaMiniaturas = new WeakMap();
+async function vnaMiniatura(archivo) {
+  if (vnaMiniaturas.has(archivo)) return vnaMiniaturas.get(archivo);
+  let mini = null;
+  try {
+    const img = await createImageBitmap(archivo);
+    const LADO = 32;
+    const c = document.createElement('canvas');
+    const g = c.getContext('2d', { willReadFrequently: true });
+    // Primero a 256 y después promedio de 8x8: achicar de una vez deja ruido.
+    c.width = c.height = LADO * 8;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    const v = new Float64Array(LADO * LADO);
+    for (let i = 0; i < d.length; i += 4) {
+      const p = i / 4;
+      const x = Math.floor((p % c.width) / 8);
+      const y = Math.floor(p / c.width / 8);
+      v[y * LADO + x] += (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 64;
+    }
+    const media = v.reduce((a, b) => a + b, 0) / v.length;
+    const desvio = Math.sqrt(v.reduce((a, b) => a + (b - media) ** 2, 0) / v.length);
+    // Una foto casi lisa (toda negra) no alcanza para comparar.
+    if (desvio >= 3) mini = { proporcion: img.width / img.height, v: v.map((x) => (x - media) / desvio) };
+    img.close();
+  } catch (e) { /* no se puede abrir como imagen: solo vale si el archivo es idéntico */ }
+  vnaMiniaturas.set(archivo, mini);
+  return mini;
+}
+
+async function vnaMismaFoto(a, b) {
+  if (a === b) return true;
+  if (a.size === b.size) {
+    const [x, y] = (await Promise.all([a.arrayBuffer(), b.arrayBuffer()])).map((z) => new Uint8Array(z));
+    if (x.every((n, i) => n === y[i])) return true;
+  }
+  const [m, n] = [await vnaMiniatura(a), await vnaMiniatura(b)];
+  if (!m || !n || Math.abs(m.proporcion / n.proporcion - 1) > 0.02) return false;
+  return m.v.reduce((s, x, i) => s + x * n.v[i], 0) / m.v.length >= VNA_FOTO_IGUAL;
+}
+const VNA_FOTO_IGUAL = 0.995; // parecido de 0 a 1: exigente, para no confundir dos fotos distintas del mismo lugar
+
+// Número de la fila ya cargada que es el mismo reporte (mismos datos y al menos una foto en común), o 0.
+async function vnaRepetidaDe(fila) {
+  const archivos = (f) => f.fotos.map((n) => VNA_ESTADO.fotos.get(n.toLowerCase())).filter(Boolean);
+  for (const [i, otra] of VNA_ESTADO.filas.entries()) {
+    if (otra === fila || !VNA_ESTADO.hechas.has(otra.id) || VNA_ESTADO.omitidas.has(otra.id) || !vnaMismosDatos(fila, otra)) continue;
+    for (const a of archivos(fila)) for (const b of archivos(otra)) if (await vnaMismaFoto(a, b)) return i + 1;
+  }
+  return 0;
+}
+
 // Carga una fila. Devuelve 'ok', 'omitida' o 'frenada'.
 async function vnaUnaFila(fila) {
   const numero = VNA_ESTADO.filas.indexOf(fila) + 1;
@@ -1910,24 +1962,32 @@ async function vnaUnaFila(fila) {
   VNA_ESTADO.cambios.set(fila.id, { correccion, completada });
   const delConversor = vnaAvisosQueFrenan(fila);
   if (delConversor.length) avisos.unshift('Del conversor: ' + delConversor.join(' · '));
+  const repetida = await vnaRepetidaDe(fila);
+  if (repetida) avisos.unshift(`Posible duplicado de la fila ${repetida}: misma dirección, mismos datos y misma foto`);
   if (avisos.length) vnaRegistrarError(fila, avisos.join(' | '));
 
   // Un secuestro nunca lo envía el script: lo termina y lo envía la persona.
   const esActa = fila.accion === 'Labrar acta';
   const enviar = vnaEl('vna3-enviar').checked && !esActa;
   if (vnaEl('vna3-revisar').checked || !enviar || avisos.length) {
-    const motivo = avisos.length ? 'hay algo para corregir (⚠ abajo)' : esActa ? 'es un acta: la terminás y la enviás vos'
-      : !enviar ? 'ENVIAR no está tildado: el borrador se guarda a mano' : 'está tildado "Revisar cada fila"';
+    // Primero el motivo y qué hacer; el detalle de lo cargado va después, para que no se confunda con un error.
+    const motivo = avisos.length ? `FRENA POR ESTO:\n${avisos.map((a) => `⚠ ${a}`).join('\n')}`
+      : esActa ? 'FRENA porque es un acta: la terminás y la enviás vos.'
+        : !enviar ? 'FRENA porque ENVIAR no está tildado: el borrador se guarda a mano.' : 'FRENA porque está tildado "Revisar cada fila".';
+    const revisar = (repetida ? 'Si es repetida, tocá OMITIR FILA. Si no, ' : '') +
+      (avisos.length > (repetida ? 1 : 0) ? 'corregilo en el formulario de SISEP' : 'revisá el formulario');
+    const queHacer = enviar ? `${revisar} y tocá CONTINUAR para ENVIAR.`
+      : `${revisar} y GUARDÁ el borrador en SISEP. Recién después tocá CONTINUAR: si no guardaste, la fila se pierde.`;
     let extra = '';
     for (;;) {
-      const v = await vnaPausa(`${nombre}: completada, falta tu control.\nFrena porque ${motivo}.\nDirección: ${direccion}\n${correccion ? `Dirección corregida: ${correccion}\n` : ''}${resumen}\n` +
-        avisos.map((a) => `⚠ ${a}\n`).join('') + (vnaHoraDudosa(fila) ? 'Para mirar: hora dudosa, se mandaron varias direcciones en el mismo minuto.\n' : '') + extra +
-        (enviar ? 'Revisá y tocá CONTINUAR para ENVIAR.' : 'Revisá y GUARDÁ el borrador en SISEP. Recién después tocá CONTINUAR: si no guardaste, la fila se pierde.'));
+      const v = await vnaPausa(`${extra}${motivo}\n\nQUÉ HACER: ${queHacer[0].toUpperCase() + queHacer.slice(1)}\n\n${nombre}, completada así:\nDirección: ${direccion}\n` +
+        `${correccion ? `Dirección corregida: ${correccion}\n` : ''}${resumen}` +
+        (vnaHoraDudosa(fila) ? '\nPara mirar: hora dudosa, se mandaron varias direcciones en el mismo minuto.' : ''));
       if (v === 'frenar') return 'frenada';
       if (v === 'omitir') { VNA_ESTADO.hechas.add(fila.id); VNA_ESTADO.omitidas.add(fila.id); return 'omitida'; }
       const faltan = enviar ? vnaObligatoriosPendientes(fila.fotos.length) : [];
       if (!faltan.length) break;
-      extra = `⛔ No se envía todavía. Falta: ${faltan.join(', ')}\n`;
+      extra = `⛔ No se envía todavía. Falta: ${faltan.join(', ')}\n\n`;
     }
   }
   if (enviar) {
