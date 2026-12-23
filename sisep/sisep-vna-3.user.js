@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA 3 · Carga desde el Excel
 // @namespace    vna-auto.sisep
-// @version      3.1.0
+// @version      3.2.0
 // @description  Completa el formulario VENTA NO AUTORIZADA con el Excel del conversor v3 y las fotos del chat. Basado en el script v2.0.6 de search00-sketch/urbetrack-carga. No envía salvo que se tilde ENVIAR.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -46,13 +46,17 @@ const VNA_MAPA = {
 };
 const VNA_SUBNIVELES = ['Polígono', 'Patrulla', 'Patrulla 4 AM'];
 const VNA_TIPOS = ['Secuestro', 'No secuestro'];
+// En el Excel, como en Urbetrack: "Oficio / Disuasión" es un No secuestro con la acción Disuasión (vnaDesdeOficio).
+const VNA_TIPOS_EXCEL = ['No secuestro', 'Oficio', 'Secuestro'];
+const VNA_CLASIF_EXCEL = ['Relevamiento', 'Disuasión'];
+const VNA_PUESTO_AMBULANTE = 'PUESTO DE VENTA AMBULANTE';
 // Campo Turno del formulario (se completa igual en todas las filas del chat, salvo que se cambie en el Excel).
 const VNA_TURNOS = ['Turno mañana', 'Turno tarde', 'Turno noche', 'Turno diurno SADOFE', 'Turno nocturno SADOFE', 'Patrulla 4 AM'];
 const VNA_MAX_FOTOS = 30;
 
 // Opciones de "¿Qué encontré?" del formulario de SISEP, en el orden de la pantalla.
 const VNA_ENCONTRADO_LISTA = ['SIN INCIDENCIAS', 'MANTERO', 'PARRILLA', 'PUESTO SIN PERMISO', 'PUESTO CON PERMISO',
-  'VENDEDOR AMBULANTE', 'ARTESANO', 'COMERCIO', 'COMIDA ARTESANAL', 'CARRO CARTONERO', 'FOOD TRUCK'];
+  'VENDEDOR AMBULANTE', 'ARTESANO', 'COMERCIO', 'COMIDA ARTESANAL', 'CARRO CARTONERO', 'FOOD TRUCK', VNA_PUESTO_AMBULANTE];
 // Listas para los desplegables del Excel (ítems 4, 5 y 16 de la hoja MAPA).
 const VNA_ZONAS = [...new Set(Object.values(VNA_MAPA).flatMap((g) => Object.values(g).flat()))];
 
@@ -86,6 +90,8 @@ const VNA_ENCONTRADO = {
   'PUESTO CON PERMISO': 'Puesto con permiso', 'VENDEDOR AMBULANTE': 'Vendedor ambulante', 'ARTESANO': 'Artesano',
   'COMERCIO': 'Comercio', 'COMIDA ARTESANAL': 'Comida artesanal', 'CARRO CARTONERO': 'Carro cartonero',
   'FOOD TRUCK': 'Food truck',
+  // Nombre de Urbetrack: SISEP no tiene esa opción.
+  [VNA_PUESTO_AMBULANTE]: 'Puesto sin permiso',
 };
 const VNA_RE_SIN_INCIDENCIAS = /(sin|libre de) incidencias?/i;
 const VNA_RE_EXPLICATIVO = /secuest|dep[oó]sito|descarg/i;
@@ -557,6 +563,9 @@ function vnaRubros(texto, direccion) {
   si(/parrilla/i, 'PARRILLA');
   si(/puestos?\s+sin\s+(?:permiso|autorizaci[oó]n|habilitaci[oó]n)/i, 'PUESTO SIN PERMISO');
   si(/puestos?\s+con\s+permiso/i, 'PUESTO CON PERMISO');
+  const RE_AMBULANTE = /\b(?:puestos?\s+(?:de\s+)?)?(?:venta|puestos?)\s+ambulantes?\b/gi;
+  if (!rubros.some((r) => /^PUESTO/.test(r))) si(new RegExp(RE_AMBULANTE.source, 'i'), VNA_PUESTO_AMBULANTE);
+  t = t.replace(RE_AMBULANTE, ' ');
   if (/\bpuestos?\b(?!\s+(?:sin|con)\s+(?:permiso|autorizaci|habilitaci))/i.test(t) && !rubros.some((r) => /^PUESTO/.test(r))) {
     rubros.push('PUESTO SIN PERMISO');
     avisos.push('dice "puesto" sin aclarar el permiso');
@@ -594,6 +603,22 @@ function vnaPoliciaDeTexto(t) {
 // ¿La fila lleva infractor y acción? (todo menos SIN INCIDENCIAS)
 const vnaLlevaInfractor = (f) => f.tipo === 'Secuestro' ||
   (vnaLista(f.subclasif).length > 0 && !vnaLista(f.subclasif).some((r) => VNA_ENCONTRADO[r] === 'SIN INCIDENCIAS'));
+
+// Fila como la escribe Urbetrack (Oficio / Disuasión / rubro) → campos de SISEP (No secuestro + acción Disuasión).
+function vnaDesdeOficio(f) {
+  const n = vnaNormalizarTexto;
+  const oficio = n(f.tipo) === 'oficio';
+  const disuasion = n(f.clasif) === 'disuasion';
+  if (oficio) f.tipo = 'No secuestro';
+  if (disuasion && f.tipo === 'No secuestro') {
+    if (f.accion && f.accion !== 'Disuasión') f.contradice = `La clasificación dice Disuasión y la acción dice "${f.accion}": dejá una sola`;
+    f.accion = f.accion || 'Disuasión';
+    f.clasif = 'Relevamiento';
+  } else if (oficio && !f.accion) f.contradice = 'Dice Oficio pero no Disuasión: elegí Disuasión en la clasificación';
+  // De verde a roja: lo que solo va con un rubro no se carga.
+  if (vnaLista(f.subclasif).join() === 'SIN INCIDENCIAS') f.conexion = '';
+  return f;
+}
 
 // Excel ya convertido con la acción vacía: se vuelve a buscar en el texto del mensaje.
 function vnaCompletarAccion(f) {
@@ -710,6 +735,7 @@ const VNA_FALTA_INFRACTOR = 'Falta decir si el infractor se identificó: SI o NO
 function vnaValidarFila(f, nombresFotos) {
   const errores = [];
   const enLista = (v, lista, que) => { if (v && !lista.includes(v)) errores.push(`${que}: "${v}" no es una opción de SISEP`); };
+  if (f.contradice) errores.push(f.contradice);
   if (!VNA_MAPA[f.operativo]) errores.push(`Operativo inválido: "${f.operativo}"`);
   if (f.operativo === 'Venta ilegal' && !VNA_SUBNIVELES.includes(f.subnivel)) errores.push('Falta el subnivel: Polígono o Patrulla');
   if (!f.turno) errores.push('Falta el turno');
@@ -1530,7 +1556,7 @@ async function vnaCargarFila(fila, archivosPorNombre) {
   if (fila.reclamo) await intentar(() => vnaEscribirK('expediente_reclamo_input_1', 'Nº de expediente', fila.reclamo));
 
   // Relevamiento
-  const casillas = vnaLista(fila.subclasif).map((r) => VNA_ENCONTRADO[r]);
+  const casillas = [...new Set(vnaLista(fila.subclasif).map((r) => VNA_ENCONTRADO[r]))];
   const sinInc = casillas.includes('SIN INCIDENCIAS');
   for (const c of casillas) await vnaMarcarEn(c, '¿Qué encontré?');
   if (fila.conexion) await intentar(() => vnaElegirK('tipo_conexion_select_1', 'Tipo de conexión del food truck', fila.conexion));
@@ -1613,7 +1639,7 @@ async function vnaEnviar() {
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '3.1.0';
+const VNA_VERSION = '3.2.0';
 const VNA_CONVERSOR = 'https://vna-auto.github.io/programador-vna/sisep/conversor.html';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Registro de errores en una planilla: en esta copia viene apagado. Se prende desde el panel pegando una dirección.
@@ -2218,6 +2244,7 @@ function vnaCrearPanel() {
         filas = vnaFilasDesdeHoja(objs, XLSX.SSF);
         afuera = objs.length - filas.length;
       }
+      filas.forEach(vnaDesdeOficio);
       filas.forEach(vnaCompletarAccion);
       VNA_ESTADO.filas = filas;
       // Las que ya se cargaron en este navegador quedan como cargadas y no se repiten.

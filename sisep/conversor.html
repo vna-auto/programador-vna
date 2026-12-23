@@ -92,7 +92,7 @@ td.msg{max-width:260px;font-size:11.5px;white-space:pre-wrap}
   <header class="top">
     <div>
       <span class="eyebrow">Venta no autorizada · SISEP</span>
-      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.1.0</small></h1>
+      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.2.0</small></h1>
       <p class="sub">Convertí la carpeta del chat en reportes, revisá la tabla y bajá el Excel o el JSON. El script de Tampermonkey en SISEP lo carga fila por fila.</p>
     </div>
     <div class="steps">
@@ -223,13 +223,17 @@ const VNA_MAPA = {
 };
 const VNA_SUBNIVELES = ['Polígono', 'Patrulla', 'Patrulla 4 AM'];
 const VNA_TIPOS = ['Secuestro', 'No secuestro'];
+// En el Excel, como en Urbetrack: "Oficio / Disuasión" es un No secuestro con la acción Disuasión (vnaDesdeOficio).
+const VNA_TIPOS_EXCEL = ['No secuestro', 'Oficio', 'Secuestro'];
+const VNA_CLASIF_EXCEL = ['Relevamiento', 'Disuasión'];
+const VNA_PUESTO_AMBULANTE = 'PUESTO DE VENTA AMBULANTE';
 // Campo Turno del formulario (se completa igual en todas las filas del chat, salvo que se cambie en el Excel).
 const VNA_TURNOS = ['Turno mañana', 'Turno tarde', 'Turno noche', 'Turno diurno SADOFE', 'Turno nocturno SADOFE', 'Patrulla 4 AM'];
 const VNA_MAX_FOTOS = 30;
 
 // Opciones de "¿Qué encontré?" del formulario de SISEP, en el orden de la pantalla.
 const VNA_ENCONTRADO_LISTA = ['SIN INCIDENCIAS', 'MANTERO', 'PARRILLA', 'PUESTO SIN PERMISO', 'PUESTO CON PERMISO',
-  'VENDEDOR AMBULANTE', 'ARTESANO', 'COMERCIO', 'COMIDA ARTESANAL', 'CARRO CARTONERO', 'FOOD TRUCK'];
+  'VENDEDOR AMBULANTE', 'ARTESANO', 'COMERCIO', 'COMIDA ARTESANAL', 'CARRO CARTONERO', 'FOOD TRUCK', VNA_PUESTO_AMBULANTE];
 // Listas para los desplegables del Excel (ítems 4, 5 y 16 de la hoja MAPA).
 const VNA_ZONAS = [...new Set(Object.values(VNA_MAPA).flatMap((g) => Object.values(g).flat()))];
 
@@ -263,6 +267,8 @@ const VNA_ENCONTRADO = {
   'PUESTO CON PERMISO': 'Puesto con permiso', 'VENDEDOR AMBULANTE': 'Vendedor ambulante', 'ARTESANO': 'Artesano',
   'COMERCIO': 'Comercio', 'COMIDA ARTESANAL': 'Comida artesanal', 'CARRO CARTONERO': 'Carro cartonero',
   'FOOD TRUCK': 'Food truck',
+  // Nombre de Urbetrack: SISEP no tiene esa opción.
+  [VNA_PUESTO_AMBULANTE]: 'Puesto sin permiso',
 };
 const VNA_RE_SIN_INCIDENCIAS = /(sin|libre de) incidencias?/i;
 const VNA_RE_EXPLICATIVO = /secuest|dep[oó]sito|descarg/i;
@@ -734,6 +740,9 @@ function vnaRubros(texto, direccion) {
   si(/parrilla/i, 'PARRILLA');
   si(/puestos?\s+sin\s+(?:permiso|autorizaci[oó]n|habilitaci[oó]n)/i, 'PUESTO SIN PERMISO');
   si(/puestos?\s+con\s+permiso/i, 'PUESTO CON PERMISO');
+  const RE_AMBULANTE = /\b(?:puestos?\s+(?:de\s+)?)?(?:venta|puestos?)\s+ambulantes?\b/gi;
+  if (!rubros.some((r) => /^PUESTO/.test(r))) si(new RegExp(RE_AMBULANTE.source, 'i'), VNA_PUESTO_AMBULANTE);
+  t = t.replace(RE_AMBULANTE, ' ');
   if (/\bpuestos?\b(?!\s+(?:sin|con)\s+(?:permiso|autorizaci|habilitaci))/i.test(t) && !rubros.some((r) => /^PUESTO/.test(r))) {
     rubros.push('PUESTO SIN PERMISO');
     avisos.push('dice "puesto" sin aclarar el permiso');
@@ -771,6 +780,22 @@ function vnaPoliciaDeTexto(t) {
 // ¿La fila lleva infractor y acción? (todo menos SIN INCIDENCIAS)
 const vnaLlevaInfractor = (f) => f.tipo === 'Secuestro' ||
   (vnaLista(f.subclasif).length > 0 && !vnaLista(f.subclasif).some((r) => VNA_ENCONTRADO[r] === 'SIN INCIDENCIAS'));
+
+// Fila como la escribe Urbetrack (Oficio / Disuasión / rubro) → campos de SISEP (No secuestro + acción Disuasión).
+function vnaDesdeOficio(f) {
+  const n = vnaNormalizarTexto;
+  const oficio = n(f.tipo) === 'oficio';
+  const disuasion = n(f.clasif) === 'disuasion';
+  if (oficio) f.tipo = 'No secuestro';
+  if (disuasion && f.tipo === 'No secuestro') {
+    if (f.accion && f.accion !== 'Disuasión') f.contradice = `La clasificación dice Disuasión y la acción dice "${f.accion}": dejá una sola`;
+    f.accion = f.accion || 'Disuasión';
+    f.clasif = 'Relevamiento';
+  } else if (oficio && !f.accion) f.contradice = 'Dice Oficio pero no Disuasión: elegí Disuasión en la clasificación';
+  // De verde a roja: lo que solo va con un rubro no se carga.
+  if (vnaLista(f.subclasif).join() === 'SIN INCIDENCIAS') f.conexion = '';
+  return f;
+}
 
 // Excel ya convertido con la acción vacía: se vuelve a buscar en el texto del mensaje.
 function vnaCompletarAccion(f) {
@@ -887,6 +912,7 @@ const VNA_FALTA_INFRACTOR = 'Falta decir si el infractor se identificó: SI o NO
 function vnaValidarFila(f, nombresFotos) {
   const errores = [];
   const enLista = (v, lista, que) => { if (v && !lista.includes(v)) errores.push(`${que}: "${v}" no es una opción de SISEP`); };
+  if (f.contradice) errores.push(f.contradice);
   if (!VNA_MAPA[f.operativo]) errores.push(`Operativo inválido: "${f.operativo}"`);
   if (f.operativo === 'Venta ilegal' && !VNA_SUBNIVELES.includes(f.subnivel)) errores.push('Falta el subnivel: Polígono o Patrulla');
   if (!f.turno) errores.push('Falta el turno');
@@ -1170,13 +1196,14 @@ function vnaColumnaLetra(n) {
   return s;
 }
 
-function vnaExcelWorkbook(ExcelJS, filas, avisos, errores) {
+function vnaExcelWorkbook(ExcelJS, filas, avisos, errores, infractor = '') {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Reportes');
   const fuera = wb.addWorksheet('No se cargan');
   const listas = wb.addWorksheet('Listas');
   const p = (n) => String(n).padStart(2, '0');
   const fecha = (f) => `${p(f.fecha.getDate())}/${p(f.fecha.getMonth() + 1)}/${f.fecha.getFullYear()}`;
+  const esVerde = (f) => f.tipo === 'No secuestro' && f.accion === 'Disuasión';
   // [columna, ancho, valor, lista de opciones, estricta]
   const cols = [
     ['ID', 7, (f) => f.id], ['Incluir', 9, (f) => (f.incluir ? 'SI' : 'NO'), ['SI', 'NO'], true],
@@ -1184,8 +1211,8 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores) {
     ['Fecha', 12, fecha], ['Hora', 8, (f) => vnaHoraHHMM(f.fecha)], ['Turno', 22, (f) => f.turno, VNA_TURNOS, true],
     ['Dirección', 36, (f) => f.direccion], ['Operativo', 18, (f) => f.operativo, Object.keys(VNA_MAPA), true],
     ['Subnivel', 14, (f) => f.subnivel, VNA_SUBNIVELES, true], ['Zona', 22, (f) => f.zona, VNA_ZONAS],
-    ['Tipo de procedimiento', 20, (f) => f.tipo, VNA_TIPOS, true],
-    ['Clasificación de servicio', 16, (f) => f.clasif], ['Subclasificación', 26, (f) => f.subclasif, VNA_ENCONTRADO_LISTA],
+    ['Tipo de procedimiento', 20, (f) => (esVerde(f) ? 'Oficio' : f.tipo), VNA_TIPOS_EXCEL, true],
+    ['Clasificación de servicio', 16, (f) => (esVerde(f) ? 'Disuasión' : f.clasif), VNA_CLASIF_EXCEL, true], ['Subclasificación', 32, (f) => f.subclasif, VNA_ENCONTRADO_LISTA],
     ['Conexión food truck', 18, (f) => f.conexion, VNA_CONEXION, true], ['Infractor identificado', 14, (f) => f.infractor, VNA_INFRACTOR, true],
     ['Acción', 20, (f) => f.accion, VNA_ACCIONES, true], ['Detalle de la acción', 26, (f) => f.accionDetalle, VNA_DERIVE.concat(VNA_NO_ACTUO)],
     ['Nº de acta de secuestro', 18, (f) => f.acta], ['Tipo de secuestro', 26, (f) => f.secuestroTipo, VNA_SECUESTRO_TIPO, true],
@@ -1199,6 +1226,35 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores) {
   ws.addRow(cols.map((c) => c[0]));
   filas.forEach((f) => ws.addRow(cols.map((c) => c[2](f))));
   ws.columns.forEach((c, i) => { c.width = cols[i][1]; c.numFmt = '@'; });
+  // Con cambiar solo el tipo a "Oficio" (o de vuelta a "No secuestro") se acomodan las demás columnas y el color.
+  const letra = (nombre) => vnaColumnaLetra(cols.findIndex((c) => c[0] === nombre) + 1);
+  const T = letra('Tipo de procedimiento');
+  const C = letra('Clasificación de servicio');
+  const S = letra('Subclasificación');
+  const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
+  filas.forEach((f, i) => {
+    if (f.tipo !== 'No secuestro' || !['', 'Disuasión'].includes(f.accion)) return;
+    const r = i + 2;
+    const verde = esVerde(f);
+    const sinInc = f.subclasif === 'SIN INCIDENCIAS';
+    const poner = (col, formula) => {
+      const celda = ws.getCell(`${letra(col)}${r}`);
+      celda.value = { formula, result: celda.value || '' };
+      celda.numFmt = 'General';
+    };
+    poner('Clasificación de servicio', `IF(${T}${r}="Oficio","Disuasión","Relevamiento")`);
+    poner('Subclasificación', `IF(${T}${r}="Oficio",${q(sinInc || !f.subclasif ? VNA_PUESTO_AMBULANTE : f.subclasif)},${q(verde ? 'SIN INCIDENCIAS' : f.subclasif)})`);
+    poner('Acción', `IF(${C}${r}="Disuasión","Disuasión","")`);
+    poner('Infractor identificado', `IF(${S}${r}="SIN INCIDENCIAS","",${q(f.infractor || infractor)})`);
+  });
+  if (filas.length) {
+    const color = (argb) => ({ fill: { type: 'pattern', pattern: 'solid', bgColor: { argb } }, font: { bold: true, color: { argb: 'FF000000' } } });
+    ws.addConditionalFormatting({ ref: `${T}2:${S}${filas.length + 1}`, rules: [
+      { type: 'expression', priority: 1, formulae: [`$${C}2="Disuasión"`], style: color('FFC6E0B4') },
+      { type: 'expression', priority: 2, formulae: [`AND($${T}2="No secuestro",$${S}2="SIN INCIDENCIAS")`], style: color('FFFF7171') },
+    ] });
+  }
+  wb.calcProperties.fullCalcOnLoad = true;
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   let n = 0;
   cols.forEach(([nombre, , , opciones, estricta], i) => {
@@ -1378,7 +1434,7 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores) {
   });
   $('btnXlsx').addEventListener('click', async () => {
     if (typeof ExcelJS === 'undefined') { $('estadoExport').textContent = 'No cargó la librería de Excel (¿sin conexión?). Podés usar el JSON.'; return; }
-    const buf = await vnaExcelWorkbook(ExcelJS, ST.todas, avisos, errores).xlsx.writeBuffer();
+    const buf = await vnaExcelWorkbook(ExcelJS, ST.todas, avisos, errores, $('infractor').value).xlsx.writeBuffer();
     bajar(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'reportes_vna_v3.xlsx');
   });
 })();
