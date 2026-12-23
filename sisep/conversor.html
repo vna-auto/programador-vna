@@ -92,7 +92,7 @@ td.msg{max-width:260px;font-size:11.5px;white-space:pre-wrap}
   <header class="top">
     <div>
       <span class="eyebrow">Venta no autorizada · SISEP</span>
-      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.0.6</small></h1>
+      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.0.7</small></h1>
       <p class="sub">Convertí la carpeta del chat en reportes, revisá la tabla y bajá el Excel o el JSON. El script de Tampermonkey en SISEP lo carga fila por fila.</p>
     </div>
     <div class="steps">
@@ -362,8 +362,8 @@ function vnaDireccionDeTexto(linea) {
 // "sin …" corta todo lo que sigue. "bien", "ok" o "normal" solo si están al final: dentro de una frase no son comentario.
 const VNA_RE_COMENTARIO_SIN = /(?:[.,;]\s*|\s+)sin\s+(?:incidencias?|novedades?|inconvenientes?|personas?|mercader[ií]as?|secuestros?|cambios?|movimientos?)\b.*$/i;
 const VNA_RE_COMENTARIO_FINAL = /(?:[.,;]\s*|\s+)(?:todo\s+(?:bien|ok|normal|tranquilo)|normal|tranquilo|ok|bien)\.?\s*$/i;
-// "Las heras 1800 esquina callao" → "Las heras 1800": SISEP solo lleva la calle y la altura.
-const VNA_RE_CRUCE = /(?:[.,;]\s*|\s+)(?:esquina|esq)\b\.?.*$/i;
+// "Las heras 1800 esquina callao" → "Las heras 1800": con altura, el cruce sobra. Sin altura no se toca: es el cruce.
+const VNA_RE_CRUCE = /(?<=\d)(?:[.,;]\s*|\s+)(?:esquina|esq)\b\.?.*$/i;
 // Número de reclamo / expediente ("S01234567/26"): no es una dirección.
 const VNA_RE_RECLAMO = /\b[A-Z]{1,3}\d{6,}\s*\/\s*\d{2,4}\b/gi;
 
@@ -383,17 +383,30 @@ function vnaSoloDireccion(d) {
 const vnaQuitarComentario = (s) => s.replace(VNA_RE_COMENTARIO_SIN, '').replace(VNA_RE_COMENTARIO_FINAL, '')
   .replace(VNA_RE_CRUCE, '').replace(/[.,;]+$/, '').trim();
 
-// Intersección sin altura: "Humboldt y murillo" o "Humboldt esquina Murillo" → "Humboldt y murillo" (así la busca SISEP).
-const VNA_RE_CRUCE_SIN_ALTURA = /^([^\d,;()]{3,40}?)\s+(?:y|esquina|esq\.?)\s+([^\d,;()]{3,40}?)\.?$/i;
-// Palabras de conversación, con límite de palabra: "Sinclair" o "Buenos" no son comentarios.
-const VNA_RE_NO_ES_CALLE = /\b(sin|secuest\w*|operativo|personal|todo|ok|polic[ií]a|gracias|buen)\b/i;
+// ---------- Cruces de calles ----------
+// SISEP solo entiende "Humboldt y Murillo". Se aceptan "esq.", "esquina", "&", "/", "con", "e Yrigoyen", "esquina de X y Z".
+// Calles que llevan un número en el nombre: "25 de Mayo", "9 de Julio".
+const VNA_RE_CALLE_CON_NUMERO = /\b\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre)\b|\b33\s+orientales\b/gi;
+const VNA_RE_UNION = /\s+(?:y|esquina|esq\.?|con|c\/|x)\s+|\s+e\s+(?=h?[iy])|\s*[&\/+]\s*/i;
+// Palabras de conversación o de lo que se encontró: "Sinclair" o "Buenos" no lo son.
+const VNA_RE_NO_ES_CALLE = /\b(sin|se|secuest\w*|operativo|personal|todo|ok|polic[ií]a|gracias|buen|buenas|manter\w*|parrillas?|puestos?|vendedor\w*|artesan\w*|comercios?|carros?|carritos?|cartoner\w*|food|ropa|frutas?|verduras?|comidas?|bebidas?|medias|juguetes|disua\w*|desaloj\w*|retira\w*|acta)\b/i;
+
+// "Rivadavia entre Jujuy y Misiones", sin altura: es una cuadra, no una esquina.
+const vnaEsCuadra = (s) => /\S\s+(?:entre|e\/)\s*\S+.*\s(?:y|e)\s+\S/i.test(s) && !/\d/.test(String(s).replace(VNA_RE_CALLE_CON_NUMERO, ''));
+
+// Texto → "Calle A y Calle B", o '' si no es un cruce.
 function vnaInterseccion(linea) {
-  const m = linea.trim().match(VNA_RE_CRUCE_SIN_ALTURA);
-  if (!m) return '';
-  const palabras = (s) => s.trim().split(/\s+/).length;
-  if (palabras(m[1]) > 4 || palabras(m[2]) > 4) return '';
-  if (VNA_RE_NO_ES_CALLE.test(linea)) return '';
-  return `${m[1].trim()} y ${m[2].trim()}`;
+  const t = String(linea || '').trim()
+    .replace(/^(?:en\s+)?(?:la\s+)?(?:esquina|esq\.?|intersecci[oó]n|cruce)\s+(?:de\s+)?(?:las\s+calles\s+)?/i, '')
+    .replace(/[.,;]+$/, '').trim();
+  if (!t || vnaEsCuadra(t) || /\b(entre|e\/)/i.test(t)) return '';
+  if (/[\d,;()]/.test(t.replace(VNA_RE_CALLE_CON_NUMERO, 'x'))) return '';
+  if (VNA_RE_NO_ES_CALLE.test(t)) return '';
+  const partes = t.split(VNA_RE_UNION).map((x) => x.trim());
+  if (partes.length < 2 || partes.some((x) => x.length < 3 || x.split(/\s+/).length > 5)) return '';
+  // Más de dos partes: solo si es una calle que lleva "y" en el nombre ("Treinta y Tres Orientales y México").
+  if (partes.length > 2 && !/(treinta\s+y\s+tres|ortega\s+y\s+gasset|ram[oó]n\s+y\s+cajal)/i.test(t)) return '';
+  return partes.join(' y ');
 }
 
 // Zona por defecto de un chat de eventos: el estadio que figura en el encabezado del chat ("*MOVISTAR ARENA 05/11/2026*").
@@ -430,6 +443,12 @@ const vnaEsComentario = (l) => /^(sin incidencias?|sin novedades?|todo bien|ok|n
 // 1) la primera línea con letras y números que no sea acta ni comentario ("Barrio chino" sin números se saltea);
 // 2) si no hay ninguna, la línea sin números que va justo antes de un comentario ("Constitución / Centro de trasbordo / Sin incidencias").
 function vnaDireccionDeEncabezado(bloque) {
+  // Un cruce antes de la primera línea con números es la dirección ("Bacacay y Argerich / 2 manteros").
+  for (const l of bloque) {
+    const x = vnaEsActa(l) ? '' : vnaInterseccion(vnaQuitarComentario(l));
+    if (x) return x;
+    if (/[a-záéíóúñ]/i.test(l) && /\d/.test(l) && !vnaEsActa(l)) break;
+  }
   const conLetrasYNumeros = bloque.find((l) => /[a-záéíóúñ]/i.test(l) && /\d/.test(l) && !vnaEsActa(l) && !vnaEsComentario(l));
   if (conLetrasYNumeros) return conLetrasYNumeros;
   const c = bloque.findIndex((l) => vnaEsComentario(l));
@@ -480,7 +499,8 @@ function vnaClasificar(texto, conFotos) {
       resto = primera.replace(/^relevamiento\b/i, '').trim();
     }
     if (resto !== null) {
-      if (resto && (/\d/.test(resto) || vnaInterseccion(resto))) datos.direccion = resto;
+      if (resto && vnaInterseccion(vnaQuitarComentario(resto))) datos.direccion = vnaInterseccion(vnaQuitarComentario(resto));
+      else if (resto && /\d/.test(resto)) datos.direccion = resto;
       else if (resto) datos.direccion = ''; // encabezado sin altura ni cruce: no es una dirección
       else datos.direccion = vnaDireccionDeEncabezado(lineas.slice(1, 5));
     }
@@ -517,7 +537,7 @@ function vnaClasificar(texto, conFotos) {
   if (!datos.direccion) {
     // Sin número: una intersección ("Humboldt y murillo") también es dirección.
     for (const linea of lineas) {
-      const x = vnaInterseccion(linea);
+      const x = vnaInterseccion(vnaQuitarComentario(linea));
       if (x) { datos.direccion = x; break; }
     }
   }
@@ -921,7 +941,8 @@ function vnaValidarFila(f, nombresFotos) {
     if (/^(oficial|of\b|lp\b|legajo|poc\b)/i.test(f.direccion)) errores.push('Parece un dato del operativo, no una dirección: revisar');
     if (VNA_RE_CONVERSACION.test(f.direccion)) errores.push('Parece texto de conversación, no una dirección: revisar');
     if (/\s0\s*$/.test(f.direccion)) errores.push('Altura 0: revisar la dirección');
-    if (!/\d/.test(f.direccion) && !vnaInterseccion(f.direccion)) errores.push('Dirección sin altura ni cruce: revisar');
+    if (vnaEsCuadra(f.direccion)) errores.push('Dice entre qué calles pero no la altura: poné la altura o una esquina');
+    else if (!/\d/.test(f.direccion) && !vnaInterseccion(f.direccion)) errores.push('Dirección sin altura ni cruce: revisar');
   }
   if (!f.fotos.length) errores.push('Falta la foto (obligatoria)');
   if (f.fotos.length > VNA_MAX_FOTOS) errores.push(`Más de ${VNA_MAX_FOTOS} fotos (${f.fotos.length})`);
