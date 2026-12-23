@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA 3 · Carga desde el Excel
 // @namespace    vna-auto.sisep
-// @version      3.0.9
+// @version      3.1.0
 // @description  Completa el formulario VENTA NO AUTORIZADA con el Excel del conversor v3 y las fotos del chat. Basado en el script v2.0.6 de search00-sketch/urbetrack-carga. No envía salvo que se tilde ENVIAR.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -1613,7 +1613,8 @@ async function vnaEnviar() {
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '3.0.9';
+const VNA_VERSION = '3.1.0';
+const VNA_CONVERSOR = 'https://vna-auto.github.io/programador-vna/sisep/conversor.html';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Registro de errores en una planilla: en esta copia viene apagado. Se prende desde el panel pegando una dirección.
 const VNA_LS_REGISTRO = 'vna3_url_registro';
@@ -1738,7 +1739,8 @@ const VNA_CSS = `
 #vna3-panel.mini{height:auto!important;width:min(260px,94vw)!important;min-height:0;padding:8px;resize:none}
 #vna3-panel.mini > :not(.cabecera){display:none}
 #vna3-panel.mini .cabecera{margin-bottom:0}
-#vna3-panel .cabecera a{font-size:11.5px;font-weight:600;color:#0f6e5c}
+#vna3-panel .cabecera a{font-size:12px;font-weight:600;background:#0f6e5c;color:#fff;text-decoration:none;white-space:nowrap;padding:6px 9px;border-radius:7px}
+#vna3-panel .cabecera > span{white-space:nowrap}
 #vna3-lanzador{position:fixed;left:12px;bottom:12px;z-index:99999;font:600 12px 'IBM Plex Sans',system-ui,sans-serif;
   background:#0f6e5c;color:#fff;border:0;border-radius:999px;padding:8px 14px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.3)}
 #vna3-lanzador.aviso{background:#a3352a}
@@ -1772,7 +1774,7 @@ function vnaRenderTabla() {
   const t = vnaEl('vna3-tbody');
   if (!t) return;
   if (!VNA_ESTADO.filas.length) {
-    t.innerHTML = '<tr><td colspan="6">Elegí el JSON exportado desde la página.</td></tr>';
+    t.innerHTML = '<tr><td colspan="6">Elegí el Excel que bajaste del conversor.</td></tr>';
   } else {
     t.innerHTML = VNA_ESTADO.filas.map((f, i) => {
       const e = vnaEstadoFila(f);
@@ -2117,12 +2119,12 @@ function vnaCrearPanel() {
   const p = document.createElement('div');
   p.id = 'vna3-panel';
   p.innerHTML =
-    '<div class="cabecera"><span class="eyebrow">Venta no autorizada · SISEP</span>' +
+    '<div class="cabecera"><a id="vna3-conversor" href="' + VNA_CONVERSOR + '" target="_blank" rel="noopener">Abrir el conversor</a>' +
       '<span>' +
       '<button id="vna3-comprimir" class="small">Minimizar</button> ' +
       '<button id="vna3-ocultar" class="small">Ocultar</button></span></div>' +
     '<h1>Carga desde el Excel <small style="font-size:11px;font-weight:400;opacity:.6">v' + VNA_VERSION + '</small></h1>' +
-    '<div class="card"><h2>1 · Excel corregido (o JSON)</h2>' +
+    '<div class="card"><h2>1 · Excel del conversor</h2>' +
       '<input type="file" id="vna3-json" accept=".xlsx,.xls,.json" style="width:100%">' +
       '<div class="hint" id="vna3-json-nombre"></div></div>' +
     '<div class="card"><h2>2 · Carpeta de fotos</h2>' +
@@ -2147,7 +2149,7 @@ function vnaCrearPanel() {
         '<button id="vna3-hecha" class="primary" style="display:none">Lo completé a mano: seguir</button>' +
         '<button id="vna3-reintentar" class="primary" style="display:none">Reintentar fila</button>' +
         '<button id="vna3-omitir">Omitir fila</button></div>' +
-      '<pre class="estado" id="vna3-estado">Elegí el JSON y la carpeta de fotos.</pre></div>';
+      '<pre class="estado" id="vna3-estado">Elegí el Excel y la carpeta de fotos.</pre></div>';
   document.body.appendChild(p);
 
   // Botón flotante: el panel empieza oculto para no tapar el formulario.
@@ -2190,8 +2192,8 @@ function vnaCrearPanel() {
       }, 300);
     }).observe(p);
   }
-  p.querySelector('.eyebrow').title = 'Doble clic: tamaño original. Arrastrá la esquina inferior derecha para agrandar o achicar.';
-  p.querySelector('.eyebrow').addEventListener('dblclick', () => {
+  p.querySelector('h1').title = 'Doble clic: tamaño original. Arrastrá la esquina inferior derecha para agrandar o achicar.';
+  p.querySelector('h1').addEventListener('dblclick', () => {
     p.style.width = '';
     p.style.height = '';
     try { localStorage.removeItem(LS_TAM); } catch (e) { /* sin almacenamiento */ }
@@ -2227,10 +2229,10 @@ function vnaCrearPanel() {
       vnaEl('vna3-json-nombre').textContent = `${archivo.name} · ${VNA_ESTADO.filas.length} filas a cargar` +
         (afuera ? ` · ${afuera} NO se cargan (ver el motivo en el conversor)` : '') + (chat ? ` · chat ${chat}` : '');
       vnaRenderFaltantes();
-      vnaMostrar(VNA_ESTADO.filas.length ? 'Listo. Elegí la carpeta de fotos y cargá.' : 'El JSON no tiene filas para cargar.');
+      vnaMostrar(VNA_ESTADO.filas.length ? 'Listo. Elegí la carpeta de fotos y cargá.' : 'El archivo no tiene filas para cargar.');
       vnaRenderTabla();
     } catch (e) {
-      vnaMostrar('No pude leer el JSON: ' + e.message);
+      vnaMostrar('No pude leer el archivo: ' + e.message);
     }
   });
 
