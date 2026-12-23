@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA 3 · Carga desde el Excel
 // @namespace    vna-auto.sisep
-// @version      3.0.4
+// @version      3.0.5
 // @description  Completa el formulario VENTA NO AUTORIZADA con el Excel del conversor v3 y las fotos del chat. Basado en el script v2.0.6 de search00-sketch/urbetrack-carga. No envía salvo que se tilde ENVIAR.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -1473,7 +1473,7 @@ async function vnaEnviar() {
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '3.0.4';
+const VNA_VERSION = '3.0.5';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Registro de errores en una planilla: en esta copia viene apagado. Se prende desde el panel pegando una dirección.
 const VNA_LS_REGISTRO = 'vna3_url_registro';
@@ -1528,6 +1528,13 @@ function vnaRegistrarActa(acta) {
 // Si el reporte tiene varias actas, cada fila se distingue por su acta.
 const vnaHuella = (f) => [vnaFechaISO(f.fecha), vnaHoraHHMM(f.fecha), f.remitente, f.texto.slice(0, 120),
   ...(vnaActas(f.texto).length > 1 ? [f.acta] : [])].join('|');
+
+// "Hora dudosa" es solo para mirar: SISEP recibe la hora y el turno del mensaje, frene o no. El resto de los avisos
+// del conversor habla de datos que pueden estar mal elegidos y sí frena.
+const VNA_RE_SOLO_MIRAR = /^hora dudosa/i;
+const vnaAvisosConversor = (f) => String(f.revisar || '').split(' · ').map((x) => x.trim()).filter(Boolean);
+const vnaHoraDudosa = (f) => vnaAvisosConversor(f).some((x) => VNA_RE_SOLO_MIRAR.test(x));
+const vnaAvisosQueFrenan = (f) => vnaAvisosConversor(f).filter((x) => !VNA_RE_SOLO_MIRAR.test(x));
 
 const VNA_ESTADO = {
   filas: [],          // filas a cargar (desde el JSON)
@@ -1761,7 +1768,8 @@ async function vnaUnaFila(fila) {
 
   vnaMostrar(`${nombre}: cargando…`);
   const { direccion, avisos, resumen } = await vnaCargarFila(fila, VNA_ESTADO.fotos);
-  if (fila.revisar) avisos.unshift('Del conversor: ' + fila.revisar);
+  const delConversor = vnaAvisosQueFrenan(fila);
+  if (delConversor.length) avisos.unshift('Del conversor: ' + delConversor.join(' · '));
   if (avisos.length) vnaRegistrarError(fila, avisos.join(' | '));
 
   // Un secuestro nunca lo envía el script: lo termina y lo envía la persona.
@@ -1775,7 +1783,7 @@ async function vnaUnaFila(fila) {
     let extra = '';
     for (;;) {
       const v = await vnaPausa(`${nombre}: completada, falta tu control.\nFrena porque ${motivo}.\nDirección: ${direccion}\n${resumen}\n` +
-        avisos.map((a) => `⚠ ${a}\n`).join('') + extra +
+        avisos.map((a) => `⚠ ${a}\n`).join('') + (vnaHoraDudosa(fila) ? 'Para mirar: hora dudosa, se mandaron varias direcciones en el mismo minuto.\n' : '') + extra +
         (enviar ? 'Revisá y tocá CONTINUAR para ENVIAR.' : 'Revisá y GUARDÁ el borrador en SISEP. Recién después tocá CONTINUAR: si no guardaste, la fila se pierde.') +
         (enviar && faltanControles > 0 ? `\n(Se controlan sí o sí las primeras ${VNA_MIN_REVISADAS}; faltan ${faltanControles}.)` : ''));
       if (v === 'frenar') return 'frenada';
@@ -1873,7 +1881,9 @@ async function vnaCorrer(soloUna) {
       fila = vnaPendientes()[0];
     }
     const conError = VNA_ESTADO.errores.size;
-    const resumen = conError ? ` Filas con error: ${conError} (ver la tabla).` : '';
+    const dudosas = VNA_ESTADO.filas.map((f, i) => (VNA_ESTADO.hechas.has(f.id) && !VNA_ESTADO.omitidas.has(f.id) && vnaHoraDudosa(f) ? i + 1 : 0)).filter(Boolean);
+    const resumen = (conError ? ` Filas con error: ${conError} (ver la tabla).` : '') +
+      (dudosas.length ? `\nPara mirar, cargadas con hora dudosa (${dudosas.length}): filas ${dudosas.join(', ')}.` : '');
     if (VNA_ESTADO.frenar) vnaMostrar('Corrida frenada. Seguí con "Cargar siguiente fila".' + resumen);
     else if (!vnaPendientes().length) vnaMostrar('Terminaron las filas.' + resumen);
     else vnaMostrar('Corrida terminada.' + resumen);
