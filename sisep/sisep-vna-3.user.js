@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA 3 · Carga desde el Excel
 // @namespace    vna-auto.sisep
-// @version      3.0.5
+// @version      3.0.6
 // @description  Completa el formulario VENTA NO AUTORIZADA con el Excel del conversor v3 y las fotos del chat. Basado en el script v2.0.6 de search00-sketch/urbetrack-carga. No envía salvo que se tilde ENVIAR.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -975,7 +975,25 @@ function vnaFilasDesdeHoja(objs, ssf) {
 // un <input> o casillas <label class="check-single">. Los campos dependientes aparecen/desaparecen del DOM.
 
 const VNA_TIMEOUT = 5000;
-const vnaSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Con la pestaña en segundo plano, Chrome demora los setTimeout de la página hasta un minuto y las esperas se vencen
+// sin haber mirado. Los de un Worker siguen a tiempo; si no se puede crear, se usa el común.
+const vnaReloj = { worker: null, pendientes: new Map(), n: 0 };
+try {
+  const url = URL.createObjectURL(new Blob(['onmessage=(e)=>setTimeout(()=>postMessage(e.data[0]),e.data[1])'], { type: 'text/javascript' }));
+  vnaReloj.worker = new Worker(url);
+  vnaReloj.worker.onmessage = (e) => { const r = vnaReloj.pendientes.get(e.data); vnaReloj.pendientes.delete(e.data); if (r) r(); };
+  vnaReloj.worker.onerror = () => {
+    vnaReloj.worker = null;
+    vnaReloj.pendientes.forEach((r) => setTimeout(r, 150));
+    vnaReloj.pendientes.clear();
+  };
+} catch (e) { vnaReloj.worker = null; }
+const vnaSleep = (ms) => new Promise((r) => {
+  if (!vnaReloj.worker) { setTimeout(r, ms); return; }
+  const id = ++vnaReloj.n;
+  vnaReloj.pendientes.set(id, r);
+  vnaReloj.worker.postMessage([id, ms]);
+});
 
 async function vnaEsperar(fn, ms = VNA_TIMEOUT) {
   const t0 = Date.now();
@@ -984,7 +1002,7 @@ async function vnaEsperar(fn, ms = VNA_TIMEOUT) {
     if (v) return v;
     await vnaSleep(150);
   }
-  return null;
+  return fn() || null; // última mirada: la espera pudo vencerse sin controlar
 }
 
 const vnaNormalizar = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -1168,7 +1186,7 @@ async function vnaEsperarSugerencias(maxMs = 20000) {
     if (e === 'nada' && !vioCargando && Date.now() - t0 > 9000) return 'nada';
     await vnaSleep(150);
   }
-  return 'agotado';
+  return vnaEstadoLista() === 'hay' ? 'hay' : 'agotado';
 }
 
 // Escribe la dirección y elige la sugerencia que tiene el nombre de la calle y la altura. Lanza si no la encuentra.
@@ -1188,7 +1206,7 @@ async function vnaElegirDireccion(input, textoOriginal) {
     (tolerante && vnaPegadas(variante).length >= 6 && vnaPalabras(o.textContent).join('').includes(vnaPegadas(variante)))
   ) && (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
 
-  const limite = Date.now() + 60000; // tope por dirección
+  const limite = Date.now() + 120000; // tope por dirección
   let probado = calleCon;
   let estado = '';
   let tolerable = null; // primer intento donde solo hubo coincidencia tolerante
@@ -1199,6 +1217,15 @@ async function vnaElegirDireccion(input, textoOriginal) {
     input.focus();
     vnaSetValue(input, texto);
     estado = await vnaEsperarSugerencias(intentos === 1 ? 20000 : 12000);
+    // El buscador no contestó (no es lo mismo que "Sin resultados"): se vuelve a preguntar lo mismo, hasta dos veces.
+    for (let i = 0; i < 2 && (estado === 'agotado' || estado === 'nada'); i++) {
+      intentos++;
+      vnaSetValue(input, '');
+      await vnaSleep(1000);
+      input.focus();
+      vnaSetValue(input, texto);
+      estado = await vnaEsperarSugerencias(20000);
+    }
   };
   const intentar = async (variante, altura) => {
     await escribir(altura != null ? `${variante} ${altura}` : variante);
@@ -1473,7 +1500,7 @@ async function vnaEnviar() {
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '3.0.5';
+const VNA_VERSION = '3.0.6';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Registro de errores en una planilla: en esta copia viene apagado. Se prende desde el panel pegando una dirección.
 const VNA_LS_REGISTRO = 'vna3_url_registro';
@@ -1549,11 +1576,6 @@ const VNA_ESTADO = {
   fotos: new Map(),   // nombre en minúsculas -> File
   nombreJson: '',
 };
-
-// Las primeras filas se controlan una por una aunque se tilde ENVIAR.
-const VNA_MIN_REVISADAS = 10;
-const vnaRevisadas = () => { try { return Number(localStorage.getItem('vna3_revisadas') || 0); } catch (e) { return 0; } };
-const vnaSumarRevisada = () => { try { localStorage.setItem('vna3_revisadas', String(vnaRevisadas() + 1)); } catch (e) { /* sin almacenamiento */ } };
 
 const vnaEl = (id) => document.getElementById(id);
 const vnaPendientes = () => VNA_ESTADO.filas.filter((f) => !VNA_ESTADO.hechas.has(f.id));
@@ -1685,12 +1707,10 @@ function vnaRenderFaltantes() {
 function vnaRenderModo() {
   const e = vnaEl('vna3-modo');
   if (!e) return;
-  const faltan = VNA_MIN_REVISADAS - vnaRevisadas();
   e.textContent = !vnaEl('vna3-enviar').checked
     ? 'Con ENVIAR sin tildar frena en cada fila, para que guardes el borrador.'
     : vnaEl('vna3-revisar').checked ? 'Frena en cada fila antes de enviar.'
-      : faltan > 0 ? `Frena en las primeras ${VNA_MIN_REVISADAS} (faltan ${faltan}). Después envía sola y frena solo si hay algo para corregir.`
-        : 'Envía sola. Frena solo si hay algo para corregir o si es un acta.';
+      : 'Envía sola. Frena solo si hay algo para corregir o si es un acta.';
 }
 
 function vnaActualizarBotones() {
@@ -1775,25 +1795,20 @@ async function vnaUnaFila(fila) {
   // Un secuestro nunca lo envía el script: lo termina y lo envía la persona.
   const esActa = fila.accion === 'Labrar acta';
   const enviar = vnaEl('vna3-enviar').checked && !esActa;
-  const faltanControles = VNA_MIN_REVISADAS - vnaRevisadas();
-  if (vnaEl('vna3-revisar').checked || !enviar || avisos.length || faltanControles > 0) {
+  if (vnaEl('vna3-revisar').checked || !enviar || avisos.length) {
     const motivo = avisos.length ? 'hay algo para corregir (⚠ abajo)' : esActa ? 'es un acta: la terminás y la enviás vos'
-      : !enviar ? 'ENVIAR no está tildado: el borrador se guarda a mano' : vnaEl('vna3-revisar').checked ? 'está tildado "Revisar cada fila"'
-        : `las primeras ${VNA_MIN_REVISADAS} se controlan siempre`;
+      : !enviar ? 'ENVIAR no está tildado: el borrador se guarda a mano' : 'está tildado "Revisar cada fila"';
     let extra = '';
     for (;;) {
       const v = await vnaPausa(`${nombre}: completada, falta tu control.\nFrena porque ${motivo}.\nDirección: ${direccion}\n${resumen}\n` +
         avisos.map((a) => `⚠ ${a}\n`).join('') + (vnaHoraDudosa(fila) ? 'Para mirar: hora dudosa, se mandaron varias direcciones en el mismo minuto.\n' : '') + extra +
-        (enviar ? 'Revisá y tocá CONTINUAR para ENVIAR.' : 'Revisá y GUARDÁ el borrador en SISEP. Recién después tocá CONTINUAR: si no guardaste, la fila se pierde.') +
-        (enviar && faltanControles > 0 ? `\n(Se controlan sí o sí las primeras ${VNA_MIN_REVISADAS}; faltan ${faltanControles}.)` : ''));
+        (enviar ? 'Revisá y tocá CONTINUAR para ENVIAR.' : 'Revisá y GUARDÁ el borrador en SISEP. Recién después tocá CONTINUAR: si no guardaste, la fila se pierde.'));
       if (v === 'frenar') return 'frenada';
       if (v === 'omitir') { VNA_ESTADO.hechas.add(fila.id); VNA_ESTADO.omitidas.add(fila.id); return 'omitida'; }
       const faltan = enviar ? vnaObligatoriosPendientes(fila.fotos.length) : [];
       if (!faltan.length) break;
       extra = `⛔ No se envía todavía. Falta: ${faltan.join(', ')}\n`;
     }
-    vnaSumarRevisada();
-    vnaRenderModo();
   }
   if (enviar) {
     // Si ya lo enviaste vos durante la pausa, el formulario ya no está: no hay nada más que enviar.
