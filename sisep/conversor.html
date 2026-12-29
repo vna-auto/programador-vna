@@ -92,7 +92,7 @@ td.msg{max-width:260px;font-size:11.5px;white-space:pre-wrap}
   <header class="top">
     <div>
       <span class="eyebrow">Venta no autorizada · SISEP</span>
-      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.3.0</small></h1>
+      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.3.1</small></h1>
       <p class="sub">Convertí la carpeta del chat en reportes, revisá la tabla y bajá el Excel o el JSON. El script de Tampermonkey en SISEP lo carga fila por fila.</p>
     </div>
     <div class="steps">
@@ -425,6 +425,30 @@ function vnaInterseccion(linea) {
   // Más de dos partes: solo si es una calle que lleva "y" en el nombre ("Treinta y Tres Orientales y México").
   if (partes.length > 2 && !/(treinta\s+y\s+tres|ortega\s+y\s+gasset|ram[oó]n\s+y\s+cajal)/i.test(t)) return '';
   return partes.join(' y ');
+}
+
+// ---------- General Paz ----------
+// SISEP la tiene como "Colectora Av Gral Paz" y solo la encuentra con "colectora paz 10600": ni "general" ni el lado dan resultados.
+const VNA_LADOS = '(?:lado\\s+)?(este|oeste|norte|sur|provincia|capital)';
+const VNA_RE_GRAL_PAZ = new RegExp('(?:\\b(colectora)\\s+(?:' + VNA_LADOS + '\\s+)?(?:de\\s+(?:la\\s+)?)?)?' +
+  '(?:\\b(?:av|avda|avenida|autopista|au|acceso)\\b\\.?\\s*)?\\b(?:general|gral|grl)\\b\\.?\\s*paz\\b(?:\\s+(colectora)\\b)?(?:\\s+' + VNA_LADOS + '\\b)?', 'i');
+// "colectora oeste general paz 10600" → "Colectora Paz 10600". En un cruce, solo si dice colectora (la avenida también está).
+function vnaBuscarGralPaz(direccion) {
+  const m = direccion.match(VNA_RE_GRAL_PAZ);
+  if (!m) return direccion;
+  const resto = direccion.slice(m.index + m[0].length);
+  return m[1] || m[3] || /^\s*(?:al\s+)?\d/i.test(resto) ? 'Colectora Paz' + resto : direccion;
+}
+// El lado no entra en la dirección de SISEP: va a Observaciones para que no se pierda.
+function vnaLadoColectora(texto) {
+  const m = String(texto || '').match(VNA_RE_GRAL_PAZ);
+  const suelto = m && String(texto).match(new RegExp('\\bcolectora\\s+' + VNA_LADOS + '\\b', 'i'));
+  const lado = m && ((m[1] && m[2]) || (m[3] && m[4]) || (suelto && suelto[1]));
+  return lado ? 'Colectora ' + lado.toLowerCase() : '';
+}
+function vnaSumarLado(observacion, texto) {
+  const lado = vnaLadoColectora(texto);
+  return !lado || observacion.toLowerCase().includes(lado.toLowerCase()) ? observacion : [observacion, lado].filter(Boolean).join(' · ');
 }
 
 // Zona por defecto de un chat de eventos: el estadio que figura en el encabezado del chat ("*MOVISTAR ARENA 05/11/2026*").
@@ -809,6 +833,7 @@ function vnaDesdeOficio(f) {
   } else if (oficio && !f.accion) f.contradice = 'Dice Oficio pero no Disuasión: elegí Disuasión en la clasificación';
   // Excel anteriores: "Reclamo. Córdoba 1710" → "Córdoba 1710".
   f.direccion = f.direccion.replace(VNA_RE_RENGLON_RECLAMO, '') || f.direccion;
+  f.observacion = vnaSumarLado(f.observacion || '', `${f.direccion}\n${f.texto || ''}`);
   // De verde a roja: lo que solo va con un rubro no se carga.
   if (vnaLista(f.subclasif).join() === 'SIN INCIDENCIAS') f.conexion = '';
   return f;
@@ -900,7 +925,7 @@ function vnaPrepararFila(rep, operativo, subnivel, opciones = {}) {
   return {
     id: rep.id, incluir, motivo, avisos: avisos.join(' · '), fecha: rep.dt,
     direccion: d.direccion,
-    observacion: obs.map((x) => x.trim()).filter(Boolean).join(' · '),
+    observacion: vnaSumarLado(obs.map((x) => x.trim()).filter(Boolean).join(' · '), texto),
     operativo,
     subnivel: operativo === 'Venta ilegal' ? subnivel : '',
     turno: vnaTurnoPorHora(rep.dt, subnivel, opciones.feriados),
