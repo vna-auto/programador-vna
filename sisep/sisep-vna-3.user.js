@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA 3 · Carga desde el Excel
 // @namespace    vna-auto.sisep
-// @version      3.2.0
+// @version      3.3.0
 // @description  Completa el formulario VENTA NO AUTORIZADA con el Excel del conversor v3 y las fotos del chat. Basado en el script v2.0.6 de search00-sketch/urbetrack-carga. No envía salvo que se tilde ENVIAR.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -195,6 +195,18 @@ const VNA_RE_COMENTARIO_FINAL = /(?:[.,;]\s*|\s+)(?:todo\s+(?:bien|ok|normal|tra
 const VNA_RE_CRUCE = /(?<=\d)(?:[.,;]\s*|\s+)(?:esquina|esq)\b\.?.*$/i;
 // Número de reclamo / expediente ("S01234567/26"): no es una dirección.
 const VNA_RE_RECLAMO = /\b[A-Z]{1,3}\d{6,}\s*\/\s*\d{2,4}\b/gi;
+// "Reclamo", "Reclamo.", "Reclamo Nº" al empezar un renglón: dice que es un reclamo, no es parte de la dirección.
+const VNA_RE_RENGLON_RECLAMO = /^[\s*_•-]*(?:por\s+|atenci[oó]n\s+(?:de\s+)?)?reclamos?\b(?:\s+n(?:ro|[º°])?\.?(?=[\s:\d]))?[\s*_.:,;–-]*/i;
+const vnaDiceReclamo = (texto) => String(texto || '').split('\n').some((l) => VNA_RE_RENGLON_RECLAMO.test(l));
+// Números de reclamo del mensaje: "S01234567/26" o "Reclamo 1234567" (con 6 cifras o más no es una altura).
+function vnaNumerosReclamo(texto) {
+  const con = (texto.match(VNA_RE_RECLAMO) || []).map((x) => x.replace(/\s+/g, ''));
+  const solo = con.length ? [] : texto.split('\n').filter((l) => VNA_RE_RENGLON_RECLAMO.test(l))
+    .map((l) => (l.replace(VNA_RE_RENGLON_RECLAMO, '').match(/^\d{6,}(?:\/\d{2,4})?\b/) || [])[0]).filter(Boolean);
+  return [...new Set(con.concat(solo))];
+}
+// ¿La fila se carga como reclamo? Los Excel anteriores no traen la columna: vale el número o lo que dice el mensaje.
+const vnaEsReclamo = (f) => (f.esReclamo ? /^s[ií]$/i.test(f.esReclamo) : !!f.reclamo || vnaDiceReclamo(f.texto));
 
 // "Av Saenz 774 Estacion Saenz belgrano sur" → "Av Saenz 774": solo calle y altura.
 // Un número seguido de otro número ("Calle 10 3500") o de " de " ("25 de Mayo 500") es parte del nombre de la calle.
@@ -296,7 +308,8 @@ function vnaSinComentario(texto, direccion) {
     return nl && (nl === nd || nl.includes(nd));
   }) : -1;
   const despues = (idx >= 0 ? resto.slice(idx + 1) : resto)
-    .filter((l) => !vnaEsActa(l) && !/^[\d\s]+$/.test(l));
+    .map((l) => l.replace(VNA_RE_RENGLON_RECLAMO, '').replace(VNA_RE_RECLAMO, '').trim())
+    .filter((l) => l && !vnaEsActa(l) && !/^[\d\s]+$/.test(l));
   return despues.every((l) => VNA_RE_SIN_INCIDENCIAS.test(l) || vnaEsComentario(l));
 }
 
@@ -313,7 +326,9 @@ function vnaClasificar(texto, conFotos) {
   const limpioConReclamo = texto.replace(VNA_RE_EDITADO, '').trim();
   const reclamos = limpioConReclamo.match(VNA_RE_RECLAMO) || [];
   const limpio = limpioConReclamo.replace(VNA_RE_RECLAMO, ' ').replace(/[ \t]+/g, ' ').trim();
-  const lineas = limpio.split('\n').map(vnaLimpiarLinea).filter(Boolean);
+  const sinReclamo = (l) => (VNA_RE_RENGLON_RECLAMO.test(l)
+    ? l.replace(VNA_RE_RENGLON_RECLAMO, '').replace(/^\d{6,}(?:\/\d{2,4})?\b[\s.,;-]*/, '') : l);
+  const lineas = limpio.split('\n').map((l) => vnaLimpiarLinea(sinReclamo(l))).filter(Boolean);
   if (reclamos.length) datos.observacion = 'Reclamo ' + [...new Set(reclamos.map((r) => r.replace(/\s+/g, '')))].join(' ');
   if (lineas.length) {
     // El encabezado es la primera línea que empieza con la palabra (sin importar mayúsculas).
@@ -514,7 +529,7 @@ const vnaNormalizarTexto = (s) => String(s || '').toLowerCase().normalize('NFD')
 
 // ---------- Formulario del 22/12/2026: campos nuevos ----------
 // [clave de la fila, columna del Excel]
-const VNA_CAMPOS_V3 = [['inspector', 'Inspector'], ['reclamo', 'Nº de reclamo o expediente'], ['policia', 'Policía'],
+const VNA_CAMPOS_V3 = [['inspector', 'Inspector'], ['esReclamo', '¿Es reclamo?'], ['reclamo', 'Nº de reclamo o expediente'], ['policia', 'Policía'],
   ['conexion', 'Conexión food truck'], ['infractor', 'Infractor identificado'], ['accion', 'Acción'],
   ['accionDetalle', 'Detalle de la acción'], ['secuestroTipo', 'Tipo de secuestro'], ['precintos', 'Precintos'],
   ['speech', 'Speech del secuestro'], ['comprobacion', 'Nº de acta de comprobación'], ['speechComp', 'Speech de la comprobación'],
@@ -615,6 +630,8 @@ function vnaDesdeOficio(f) {
     f.accion = f.accion || 'Disuasión';
     f.clasif = 'Relevamiento';
   } else if (oficio && !f.accion) f.contradice = 'Dice Oficio pero no Disuasión: elegí Disuasión en la clasificación';
+  // Excel anteriores: "Reclamo. Córdoba 1710" → "Córdoba 1710".
+  f.direccion = f.direccion.replace(VNA_RE_RENGLON_RECLAMO, '') || f.direccion;
   // De verde a roja: lo que solo va con un rubro no se carga.
   if (vnaLista(f.subclasif).join() === 'SIN INCIDENCIAS') f.conexion = '';
   return f;
@@ -681,7 +698,7 @@ function vnaPrepararFila(rep, operativo, subnivel, opciones = {}) {
 
   const conexion = !rubros.includes('FOOD TRUCK') ? '' : /clandestin/i.test(texto) ? 'Clandestina'
     : /toma\s+a\s+tierra/i.test(texto) ? 'Toma a tierra' : /no\s+posee\s+conexi|sin\s+conexi/i.test(texto) ? 'No posee' : '';
-  const reclamos = [...new Set((texto.match(VNA_RE_RECLAMO) || []).map((x) => x.replace(/\s+/g, '')))];
+  const reclamos = vnaNumerosReclamo(texto);
   if (reclamos.length > 1) avisos.push('trae varios números de reclamo: quedó el primero');
   const prec = (texto.match(/precintos?\s*(?:n[º°ro.]*)?\s*:?\s*((?:G?\d{4,}[\s,;yY\/-]*)+)/i) || [])[1] || '';
   const paso = [];
@@ -713,7 +730,7 @@ function vnaPrepararFila(rep, operativo, subnivel, opciones = {}) {
     zona: esEvento ? vnaZonaDeTexto(texto, operativo) : '', // solo para control: el formulario ya no la pide
     tipo: d.tipo, clasif: d.tipo === 'No secuestro' ? 'Relevamiento' : '', subclasif,
     acta: d.acta, articulos: d.articulos, bultos: d.bultos,
-    inspector, reclamo: reclamos[0] || '', policia: vnaPoliciaDeTexto(texto), conexion,
+    inspector, reclamo: reclamos[0] || '', esReclamo: reclamos.length || vnaDiceReclamo(texto) ? 'SI' : 'NO', policia: vnaPoliciaDeTexto(texto), conexion,
     infractor: conRubro ? (opciones.infractor || '') : '',
     accion, accionDetalle, secuestroTipo: '', speech: '', comprobacion, speechComp: '', intimacion, precintos: (prec.match(/\d{4,}/g) || []).join('; '), paso: paso.join('; '),
     fotos: rep.fotos, videos: rep.videos, remitente: rep.remitente, texto,
@@ -729,6 +746,7 @@ function vnaHoraHHMM(dt) {
   return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
 }
 
+const VNA_FALTA_RECLAMO = 'Es un reclamo: falta el Nº de reclamo o expediente';
 const VNA_FALTA_INFRACTOR = 'Falta decir si el infractor se identificó: SI o NO (NN)';
 
 // Valida una fila antes de tocar el formulario. nombresFotos: Set de nombres en minúsculas cargados.
@@ -736,6 +754,7 @@ function vnaValidarFila(f, nombresFotos) {
   const errores = [];
   const enLista = (v, lista, que) => { if (v && !lista.includes(v)) errores.push(`${que}: "${v}" no es una opción de SISEP`); };
   if (f.contradice) errores.push(f.contradice);
+  if (vnaEsReclamo(f) && !f.reclamo) errores.push(VNA_FALTA_RECLAMO);
   if (!VNA_MAPA[f.operativo]) errores.push(`Operativo inválido: "${f.operativo}"`);
   if (f.operativo === 'Venta ilegal' && !VNA_SUBNIVELES.includes(f.subnivel)) errores.push('Falta el subnivel: Polígono o Patrulla');
   if (!f.turno) errores.push('Falta el turno');
@@ -1552,8 +1571,9 @@ async function vnaCargarFila(fila, archivosPorNombre) {
   if (fila.operativo === 'Venta ilegal') await vnaElegirK('venta_ilegal_select_1', 'Venta ilegal', vnaSubnivelForm(fila.subnivel));
   if (fila.inspector) await intentar(() => vnaEscribirK('inspector_input_1', 'Inspector que realizó el procedimiento', fila.inspector));
   for (const p of vnaLista(fila.policia)) await intentar(() => vnaMarcarEn(p, 'Policía'));
-  await vnaElegirK('es_reclamo_select_1', '¿Se origina en un reclamo?', fila.reclamo ? 'SI' : 'NO');
-  if (fila.reclamo) await intentar(() => vnaEscribirK('expediente_reclamo_input_1', 'Nº de expediente', fila.reclamo));
+  await vnaElegirK('es_reclamo_select_1', '¿Se origina en un reclamo?', vnaEsReclamo(fila) ? 'SI' : 'NO');
+  if (vnaEsReclamo(fila) && !fila.reclamo) avisos.push('Es un reclamo y el Excel no trae el número: escribí el Nº de expediente en SISEP');
+  else if (vnaEsReclamo(fila)) await intentar(() => vnaEscribirK('expediente_reclamo_input_1', 'Nº de expediente', fila.reclamo));
 
   // Relevamiento
   const casillas = [...new Set(vnaLista(fila.subclasif).map((r) => VNA_ENCONTRADO[r]))];
@@ -1611,7 +1631,7 @@ async function vnaCargarFila(fila, archivosPorNombre) {
     `Turno: ${fila.turno}`,
     `Operativo: ${fila.operativo}${fila.subnivel ? ' / ' + vnaSubnivelForm(fila.subnivel) : ''}`,
     `Inspector: ${fila.inspector || 'el usuario que carga'}`,
-    `Reclamo: ${fila.reclamo || 'NO'}`,
+    `Reclamo: ${vnaEsReclamo(fila) ? 'SI · ' + (fila.reclamo || 'falta el número') : 'NO'}`,
     `Qué encontré: ${casillas.join(', ') || '—'}`,
     ...(sinInc ? [] : [`Infractor: ${fila.infractor || '—'} · Acción: ${[fila.accion, fila.accionDetalle].filter(Boolean).join(' ') || '—'}`]),
     ...(fila.observacion ? [`Observaciones: ${fila.observacion}`] : []),
@@ -1639,7 +1659,7 @@ async function vnaEnviar() {
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '3.2.0';
+const VNA_VERSION = '3.3.0';
 const VNA_CONVERSOR = 'https://vna-auto.github.io/programador-vna/sisep/conversor.html';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Registro de errores en una planilla: en esta copia viene apagado. Se prende desde el panel pegando una dirección.
@@ -1972,7 +1992,7 @@ async function vnaUnaFila(fila) {
   const nombre = `Fila ${numero} de ${VNA_ESTADO.filas.length} (reporte ${fila.id})`;
   // Sin el dato del infractor se carga todo lo demás y se elige a mano en la pausa.
   const errores = vnaValidarFila(fila, new Set(VNA_ESTADO.fotos.keys()))
-    .filter((e) => !(e === VNA_FALTA_INFRACTOR && !fila.comprobacion && !fila.intimacion));
+    .filter((e) => e !== VNA_FALTA_RECLAMO && !(e === VNA_FALTA_INFRACTOR && !fila.comprobacion && !fila.intimacion));
   if (errores.length) {
     // Dato faltante o mal cargado en la tabla: no es un error del script, no se registra.
     const e = new Error(`${nombre}: ${errores.join(' | ')}`);

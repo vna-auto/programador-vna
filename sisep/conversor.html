@@ -92,7 +92,7 @@ td.msg{max-width:260px;font-size:11.5px;white-space:pre-wrap}
   <header class="top">
     <div>
       <span class="eyebrow">Venta no autorizada · SISEP</span>
-      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.2.0</small></h1>
+      <h1>WhatsApp → SISEP <small style="font-size:12px;font-weight:400;opacity:.6">versión 3.3.0</small></h1>
       <p class="sub">Convertí la carpeta del chat en reportes, revisá la tabla y bajá el Excel o el JSON. El script de Tampermonkey en SISEP lo carga fila por fila.</p>
     </div>
     <div class="steps">
@@ -372,6 +372,18 @@ const VNA_RE_COMENTARIO_FINAL = /(?:[.,;]\s*|\s+)(?:todo\s+(?:bien|ok|normal|tra
 const VNA_RE_CRUCE = /(?<=\d)(?:[.,;]\s*|\s+)(?:esquina|esq)\b\.?.*$/i;
 // Número de reclamo / expediente ("S01234567/26"): no es una dirección.
 const VNA_RE_RECLAMO = /\b[A-Z]{1,3}\d{6,}\s*\/\s*\d{2,4}\b/gi;
+// "Reclamo", "Reclamo.", "Reclamo Nº" al empezar un renglón: dice que es un reclamo, no es parte de la dirección.
+const VNA_RE_RENGLON_RECLAMO = /^[\s*_•-]*(?:por\s+|atenci[oó]n\s+(?:de\s+)?)?reclamos?\b(?:\s+n(?:ro|[º°])?\.?(?=[\s:\d]))?[\s*_.:,;–-]*/i;
+const vnaDiceReclamo = (texto) => String(texto || '').split('\n').some((l) => VNA_RE_RENGLON_RECLAMO.test(l));
+// Números de reclamo del mensaje: "S01234567/26" o "Reclamo 1234567" (con 6 cifras o más no es una altura).
+function vnaNumerosReclamo(texto) {
+  const con = (texto.match(VNA_RE_RECLAMO) || []).map((x) => x.replace(/\s+/g, ''));
+  const solo = con.length ? [] : texto.split('\n').filter((l) => VNA_RE_RENGLON_RECLAMO.test(l))
+    .map((l) => (l.replace(VNA_RE_RENGLON_RECLAMO, '').match(/^\d{6,}(?:\/\d{2,4})?\b/) || [])[0]).filter(Boolean);
+  return [...new Set(con.concat(solo))];
+}
+// ¿La fila se carga como reclamo? Los Excel anteriores no traen la columna: vale el número o lo que dice el mensaje.
+const vnaEsReclamo = (f) => (f.esReclamo ? /^s[ií]$/i.test(f.esReclamo) : !!f.reclamo || vnaDiceReclamo(f.texto));
 
 // "Av Saenz 774 Estacion Saenz belgrano sur" → "Av Saenz 774": solo calle y altura.
 // Un número seguido de otro número ("Calle 10 3500") o de " de " ("25 de Mayo 500") es parte del nombre de la calle.
@@ -473,7 +485,8 @@ function vnaSinComentario(texto, direccion) {
     return nl && (nl === nd || nl.includes(nd));
   }) : -1;
   const despues = (idx >= 0 ? resto.slice(idx + 1) : resto)
-    .filter((l) => !vnaEsActa(l) && !/^[\d\s]+$/.test(l));
+    .map((l) => l.replace(VNA_RE_RENGLON_RECLAMO, '').replace(VNA_RE_RECLAMO, '').trim())
+    .filter((l) => l && !vnaEsActa(l) && !/^[\d\s]+$/.test(l));
   return despues.every((l) => VNA_RE_SIN_INCIDENCIAS.test(l) || vnaEsComentario(l));
 }
 
@@ -490,7 +503,9 @@ function vnaClasificar(texto, conFotos) {
   const limpioConReclamo = texto.replace(VNA_RE_EDITADO, '').trim();
   const reclamos = limpioConReclamo.match(VNA_RE_RECLAMO) || [];
   const limpio = limpioConReclamo.replace(VNA_RE_RECLAMO, ' ').replace(/[ \t]+/g, ' ').trim();
-  const lineas = limpio.split('\n').map(vnaLimpiarLinea).filter(Boolean);
+  const sinReclamo = (l) => (VNA_RE_RENGLON_RECLAMO.test(l)
+    ? l.replace(VNA_RE_RENGLON_RECLAMO, '').replace(/^\d{6,}(?:\/\d{2,4})?\b[\s.,;-]*/, '') : l);
+  const lineas = limpio.split('\n').map((l) => vnaLimpiarLinea(sinReclamo(l))).filter(Boolean);
   if (reclamos.length) datos.observacion = 'Reclamo ' + [...new Set(reclamos.map((r) => r.replace(/\s+/g, '')))].join(' ');
   if (lineas.length) {
     // El encabezado es la primera línea que empieza con la palabra (sin importar mayúsculas).
@@ -691,7 +706,7 @@ const vnaNormalizarTexto = (s) => String(s || '').toLowerCase().normalize('NFD')
 
 // ---------- Formulario del 22/12/2026: campos nuevos ----------
 // [clave de la fila, columna del Excel]
-const VNA_CAMPOS_V3 = [['inspector', 'Inspector'], ['reclamo', 'Nº de reclamo o expediente'], ['policia', 'Policía'],
+const VNA_CAMPOS_V3 = [['inspector', 'Inspector'], ['esReclamo', '¿Es reclamo?'], ['reclamo', 'Nº de reclamo o expediente'], ['policia', 'Policía'],
   ['conexion', 'Conexión food truck'], ['infractor', 'Infractor identificado'], ['accion', 'Acción'],
   ['accionDetalle', 'Detalle de la acción'], ['secuestroTipo', 'Tipo de secuestro'], ['precintos', 'Precintos'],
   ['speech', 'Speech del secuestro'], ['comprobacion', 'Nº de acta de comprobación'], ['speechComp', 'Speech de la comprobación'],
@@ -792,6 +807,8 @@ function vnaDesdeOficio(f) {
     f.accion = f.accion || 'Disuasión';
     f.clasif = 'Relevamiento';
   } else if (oficio && !f.accion) f.contradice = 'Dice Oficio pero no Disuasión: elegí Disuasión en la clasificación';
+  // Excel anteriores: "Reclamo. Córdoba 1710" → "Córdoba 1710".
+  f.direccion = f.direccion.replace(VNA_RE_RENGLON_RECLAMO, '') || f.direccion;
   // De verde a roja: lo que solo va con un rubro no se carga.
   if (vnaLista(f.subclasif).join() === 'SIN INCIDENCIAS') f.conexion = '';
   return f;
@@ -858,7 +875,7 @@ function vnaPrepararFila(rep, operativo, subnivel, opciones = {}) {
 
   const conexion = !rubros.includes('FOOD TRUCK') ? '' : /clandestin/i.test(texto) ? 'Clandestina'
     : /toma\s+a\s+tierra/i.test(texto) ? 'Toma a tierra' : /no\s+posee\s+conexi|sin\s+conexi/i.test(texto) ? 'No posee' : '';
-  const reclamos = [...new Set((texto.match(VNA_RE_RECLAMO) || []).map((x) => x.replace(/\s+/g, '')))];
+  const reclamos = vnaNumerosReclamo(texto);
   if (reclamos.length > 1) avisos.push('trae varios números de reclamo: quedó el primero');
   const prec = (texto.match(/precintos?\s*(?:n[º°ro.]*)?\s*:?\s*((?:G?\d{4,}[\s,;yY\/-]*)+)/i) || [])[1] || '';
   const paso = [];
@@ -890,7 +907,7 @@ function vnaPrepararFila(rep, operativo, subnivel, opciones = {}) {
     zona: esEvento ? vnaZonaDeTexto(texto, operativo) : '', // solo para control: el formulario ya no la pide
     tipo: d.tipo, clasif: d.tipo === 'No secuestro' ? 'Relevamiento' : '', subclasif,
     acta: d.acta, articulos: d.articulos, bultos: d.bultos,
-    inspector, reclamo: reclamos[0] || '', policia: vnaPoliciaDeTexto(texto), conexion,
+    inspector, reclamo: reclamos[0] || '', esReclamo: reclamos.length || vnaDiceReclamo(texto) ? 'SI' : 'NO', policia: vnaPoliciaDeTexto(texto), conexion,
     infractor: conRubro ? (opciones.infractor || '') : '',
     accion, accionDetalle, secuestroTipo: '', speech: '', comprobacion, speechComp: '', intimacion, precintos: (prec.match(/\d{4,}/g) || []).join('; '), paso: paso.join('; '),
     fotos: rep.fotos, videos: rep.videos, remitente: rep.remitente, texto,
@@ -906,6 +923,7 @@ function vnaHoraHHMM(dt) {
   return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
 }
 
+const VNA_FALTA_RECLAMO = 'Es un reclamo: falta el Nº de reclamo o expediente';
 const VNA_FALTA_INFRACTOR = 'Falta decir si el infractor se identificó: SI o NO (NN)';
 
 // Valida una fila antes de tocar el formulario. nombresFotos: Set de nombres en minúsculas cargados.
@@ -913,6 +931,7 @@ function vnaValidarFila(f, nombresFotos) {
   const errores = [];
   const enLista = (v, lista, que) => { if (v && !lista.includes(v)) errores.push(`${que}: "${v}" no es una opción de SISEP`); };
   if (f.contradice) errores.push(f.contradice);
+  if (vnaEsReclamo(f) && !f.reclamo) errores.push(VNA_FALTA_RECLAMO);
   if (!VNA_MAPA[f.operativo]) errores.push(`Operativo inválido: "${f.operativo}"`);
   if (f.operativo === 'Venta ilegal' && !VNA_SUBNIVELES.includes(f.subnivel)) errores.push('Falta el subnivel: Polígono o Patrulla');
   if (!f.turno) errores.push('Falta el turno');
@@ -1211,6 +1230,7 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores, infractor = '') {
     ['Fecha', 12, fecha], ['Hora', 8, (f) => vnaHoraHHMM(f.fecha)], ['Turno', 22, (f) => f.turno, VNA_TURNOS, true],
     ['Dirección', 36, (f) => f.direccion], ['Operativo', 18, (f) => f.operativo, Object.keys(VNA_MAPA), true],
     ['Subnivel', 14, (f) => f.subnivel, VNA_SUBNIVELES, true], ['Zona', 22, (f) => f.zona, VNA_ZONAS],
+    ['¿Es reclamo?', 13, (f) => (vnaEsReclamo(f) ? 'SI' : 'NO'), ['SI', 'NO'], true], ['Nº de reclamo o expediente', 26, (f) => f.reclamo],
     ['Tipo de procedimiento', 20, (f) => (esVerde(f) ? 'Oficio' : f.tipo), VNA_TIPOS_EXCEL, true],
     ['Clasificación de servicio', 16, (f) => (esVerde(f) ? 'Disuasión' : f.clasif), VNA_CLASIF_EXCEL, true], ['Subclasificación', 32, (f) => f.subclasif, VNA_ENCONTRADO_LISTA],
     ['Conexión food truck', 18, (f) => f.conexion, VNA_CONEXION, true], ['Infractor identificado', 14, (f) => f.infractor, VNA_INFRACTOR, true],
@@ -1218,7 +1238,7 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores, infractor = '') {
     ['Nº de acta de secuestro', 18, (f) => f.acta], ['Tipo de secuestro', 26, (f) => f.secuestroTipo, VNA_SECUESTRO_TIPO, true],
     ['Precintos', 34, (f) => f.precintos], ['Speech del secuestro', 34, (f) => f.speech, VNA_SPEECH, true],
     ['Nº de acta de comprobación', 18, (f) => f.comprobacion], ['Speech de la comprobación', 34, (f) => f.speechComp, VNA_SPEECH, true], ['Nº de acta de intimación', 18, (f) => f.intimacion], ['Artículos', 10, (f) => f.articulos], ['Bultos', 9, (f) => f.bultos],
-    ['Nº de reclamo o expediente', 22, (f) => f.reclamo], ['Policía', 14, (f) => f.policia, VNA_POLICIA],
+    ['Policía', 14, (f) => f.policia, VNA_POLICIA],
     ['¿Pasó algo más?', 20, (f) => f.paso, VNA_PASO], ['Inspector', 24, (f) => f.inspector], ['Observación', 34, (f) => f.observacion],
     ['Cant. fotos', 10, (f) => f.fotos.length], ['Fotos', 50, (f) => f.fotos.join('; ')], ['Videos (no se cargan)', 26, (f) => f.videos.join('; ')],
     ['Remitente', 22, (f) => f.remitente], ['Texto', 60, (f) => f.texto],
@@ -1232,6 +1252,15 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores, infractor = '') {
   const C = letra('Clasificación de servicio');
   const S = letra('Subclasificación');
   const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
+  // Con escribir el número alcanza: "¿Es reclamo?" pasa solo a SI.
+  const R = letra('¿Es reclamo?');
+  const N = letra('Nº de reclamo o expediente');
+  filas.forEach((f, i) => {
+    if (vnaEsReclamo(f) !== !!f.reclamo) return;
+    const celda = ws.getCell(`${R}${i + 2}`);
+    celda.value = { formula: `IF(${N}${i + 2}="","NO","SI")`, result: celda.value };
+    celda.numFmt = 'General';
+  });
   filas.forEach((f, i) => {
     if (f.tipo !== 'No secuestro' || !['', 'Disuasión'].includes(f.accion)) return;
     const r = i + 2;
@@ -1252,6 +1281,10 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores, infractor = '') {
     ws.addConditionalFormatting({ ref: `${T}2:${S}${filas.length + 1}`, rules: [
       { type: 'expression', priority: 1, formulae: [`$${C}2="Disuasión"`], style: color('FFC6E0B4') },
       { type: 'expression', priority: 2, formulae: [`AND($${T}2="No secuestro",$${S}2="SIN INCIDENCIAS")`], style: color('FFFF7171') },
+    ] });
+    ws.addConditionalFormatting({ ref: `${R}2:${N}${filas.length + 1}`, rules: [
+      { type: 'expression', priority: 3, formulae: [`AND($${R}2="SI",$${N}2="")`], style: color('FFFFD966') },
+      { type: 'expression', priority: 4, formulae: [`$${R}2="SI"`], style: color('FFBDD7EE') },
     ] });
   }
   wb.calcProperties.fullCalcOnLoad = true;
@@ -1330,7 +1363,7 @@ function vnaExcelWorkbook(ExcelJS, filas, avisos, errores, infractor = '') {
         `<td>${sel('infractor', VNA_INFRACTOR, f.infractor)}</td><td>${sel('accion', VNA_ACCIONES, f.accion)}</td>` +
         `<td>${txt('accionDetalle', f.accionDetalle, 'dlDetalle')}</td><td>${txt('acta', f.acta)}</td>` +
         `<td>${sel('secuestroTipo', VNA_SECUESTRO_TIPO, f.secuestroTipo)}</td><td>${txt('precintos', f.precintos)}</td>` +
-        `<td>${sel('speech', VNA_SPEECH, f.speech)}</td><td>${txt('comprobacion', f.comprobacion)}</td><td>${sel('speechComp', VNA_SPEECH, f.speechComp)}</td><td>${txt('intimacion', f.intimacion)}</td><td>${txt('reclamo', f.reclamo)}</td>` +
+        `<td>${sel('speech', VNA_SPEECH, f.speech)}</td><td>${txt('comprobacion', f.comprobacion)}</td><td>${sel('speechComp', VNA_SPEECH, f.speechComp)}</td><td>${txt('intimacion', f.intimacion)}</td><td>${sel('esReclamo', ['SI', 'NO'], f.esReclamo)}<br>${txt('reclamo', f.reclamo)}</td>` +
         `<td>${txt('inspector', f.inspector)}</td><td>${txt('observacion', f.observacion)}</td><td class="num">${f.fotos.length}</td></tr>`;
     }).join('');
     $('hintAfuera').textContent = fuera.length + ' de ' + ST.todas.length;
